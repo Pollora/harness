@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.42] - 2026-12-03
+
+### Changed
+
+- **`rector/rector` 2.9 is accepted** (`~2.8.1 || ~2.9.0`). Where Composer resolves it (no lock, or a local update), the Rector gate runs 2.9.
+
 ### Fixed
 
 - **A whole-repository mutation run says which source files are never mutated.** A file PHP includes before Pest serves mutants (an `autoload.files` entry and what it loads, `tests/Pest.php` and what it loads), or before a bootstrap that loads the mutant itself does, is never replaced: its mutants survive whatever the tests assert, and nothing said so. The run, and `check --mutation-canary`, now list those a test covers. The score is unchanged: it still counts them. A run limited to some files already refused such a file, blaming Patchwork; it now says why.
