@@ -120,7 +120,7 @@ final class CheckCommand implements Command
             }
         }
 
-        $refusal = MutationCanary::refusal($io->cwd, $paths);
+        ['refusal' => $refusal, 'preloaded' => $preloaded] = MutationCanary::check($io->cwd, $paths);
 
         if ($refusal !== null) {
             $io->error($refusal);
@@ -129,6 +129,10 @@ final class CheckCommand implements Command
         }
 
         $io->line('Mutation canary passed: mutants load, and the tests pass on unchanged code run as a mutant. No score was measured.');
+
+        if ($preloaded !== []) {
+            $io->line(MutationCanary::preloadedNotice($preloaded));
+        }
 
         return self::SUCCESS;
     }

@@ -523,7 +523,7 @@ final readonly class Plan
 
                 return $run['score'] === null
                     ? StepResult::failed(($run['empty'] ? 'Pest created no mutation: the tests cover no code it can mutate.' : 'Pest printed no mutation score: the tests must pass first.')."\n".trim(substr($run['output'], -600)))
-                    : StepResult::passed(sprintf('  Mutation score %s %% (%s)', $run['score'], $run['summary']));
+                    : StepResult::passed(rtrim(sprintf("  Mutation score %s %% (%s)\n%s", $run['score'], $run['summary'], MutationCanary::preloadedNotice($run['preloaded'] ?? []))));
             },
             requires: ['vendor/pestphp/pest-plugin-mutate'],
         );

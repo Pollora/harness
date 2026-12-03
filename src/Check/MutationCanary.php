@@ -26,6 +26,13 @@ use Pollora\Harness\Support\InterpreterFlags;
  *
  * A legitimate score of 100 % passes: it differs from a false one by the canary being executed, not by its value.
  *
+ * A source file PHP has included before Pest puts its wrapper on `file` (an `autoload.files` entry and what it loads,
+ * `tests/Pest.php` and what it loads), or before a bootstrap that loads the mutant itself does so, is never replaced:
+ * its mutants survive whatever the tests assert. For the whole repository, `inspect()` lists those files, read from
+ * the order of `get_included_files()` in a mutant's process. They stay in Pest's score, which is not corrected. It
+ * also runs the canary test as an unchanged mutant of each: a bootstrap that loads the mutant of an included file
+ * anyway dies of the redeclaration, which counts every mutant of the file as caught, and refuses the score.
+ *
  * A mutant that loads is not enough. Pest reads a mutant's process that fails as a caught mutant, and one that does not
  * end as a timeout, which counts as caught too. A test that fails or loops in that process whatever the file contains
  * (Patchwork stacked on Pest's stream wrapper breaks directory reading; that wrapper itself takes every `flock()` as
@@ -55,6 +62,9 @@ final class MutationCanary
     /** and never before this many seconds, so that a short suite on a busy machine is not refused. */
     public const float TIME_FLOOR = 120.0;
 
+    /** The file whose inclusion is Pest putting its wrapper on `file` (`Mutate::boot()` calls `StreamWrapper::start()`). */
+    private const string WRAPPER = '/pest-plugin-mutate/src/Support/StreamWrapper.php';
+
     private const string LOADED = 'loaded';
 
     private const string IGNORED = 'ignored';
@@ -76,9 +86,79 @@ final class MutationCanary
      */
     public static function refusal(string $cwd, array $paths, float $floor = self::TIME_FLOOR): ?string
     {
-        $unchanged = self::unchanged($cwd, $paths, $floor);
+        return self::check($cwd, $paths, $floor)['refusal'];
+    }
 
-        return $unchanged['refusal'] ?? self::loaded($cwd, $paths, $unchanged['limit']);
+    /**
+     * `refusal()`, with the files `inspect()` lists for the whole repository.
+     *
+     * @param  list<string>  $paths  Source files relative to $cwd; empty for the whole repository
+     * @param  float  $floor  The shortest limit of a run, in seconds
+     * @return array{refusal: string|null, preloaded: list<string>}
+     */
+    public static function check(string $cwd, array $paths, float $floor = self::TIME_FLOOR): array
+    {
+        return self::verdict($cwd, $paths, self::unchanged($cwd, $paths, $floor));
+    }
+
+    /**
+     * What is left to check once `unchanged()` has answered: its refusal, else whether mutants are executed.
+     *
+     * @param  list<string>  $paths  Source files relative to $cwd; empty for the whole repository
+     * @param  array{refusal: string|null, parallel: bool, controlled: bool, limit: float, covered: list<string>|null}  $unchanged
+     * @return array{refusal: string|null, preloaded: list<string>}
+     */
+    public static function verdict(string $cwd, array $paths, array $unchanged): array
+    {
+        if ($unchanged['refusal'] === null && $paths === []) {
+            return self::inspect($cwd, $unchanged['covered'], $unchanged['limit']);
+        }
+
+        // A limited run refuses a file that is never replaced rather than list it
+        return ['refusal' => $unchanged['refusal'] ?? self::loaded($cwd, $paths, $unchanged['limit']), 'preloaded' => []];
+    }
+
+    /**
+     * `loaded()` for the whole repository, with the source files whose mutants can never be run.
+     *
+     * @param  list<string>|null  $covered  The real paths of the files some test covers, the only ones Pest mutates; null
+     *                                      without coverage data: every source file then
+     * @return array{refusal: string|null, preloaded: list<string>} Why no score can be believed; the files, relative to
+     *                                                              $cwd, already included when a mutant would replace them
+     */
+    public static function inspect(string $cwd, ?array $covered = null, float $limit = self::TIME_FLOOR): array
+    {
+        $root = realpath($cwd);
+
+        if ($root === false) {
+            return ['refusal' => self::message('the repository cannot be read'), 'preloaded' => []];
+        }
+
+        return self::probeBootstrap($root, $covered, $limit);
+    }
+
+    /**
+     * What a gate says beside a score about the files `inspect()` found, empty when there is none.
+     *
+     * @param  list<string>  $preloaded
+     */
+    public static function preloadedNotice(array $preloaded): string
+    {
+        if ($preloaded === []) {
+            return '';
+        }
+
+        $shown = array_slice($preloaded, 0, 20);
+        $more = count($preloaded) - count($shown);
+
+        return implode("\n", [
+            sprintf(
+                '  Never mutated (%d): source files already included when a mutant would replace them (loaded by `autoload.files`, tests/Pest.php or the test bootstrap, directly or not). Unless a test includes such a file again, its mutants survive whatever the tests assert. A mutation score counts them and is not corrected.',
+                count($preloaded),
+            ),
+            ...array_map(static fn (string $file): string => '    '.$file, $shown),
+            ...($more > 0 ? [sprintf('    and %d more', $more)] : []),
+        ]);
     }
 
     /**
@@ -90,12 +170,13 @@ final class MutationCanary
      *
      * @param  list<string>  $paths  Source files relative to $cwd; empty for the whole repository
      * @param  float  $floor  The shortest limit of a run, in seconds
-     * @return array{refusal: string|null, parallel: bool, controlled: bool, limit: float} Why no score can be believed;
-     *                                                                                     whether mutants can run in parallel; whether the suite passes on its own; the limit of a run, in seconds
+     * @return array{refusal: string|null, parallel: bool, controlled: bool, limit: float, covered: list<string>|null} Why no
+     *                                                                                                                 score can be believed; whether mutants can run in parallel; whether the suite passes on its own; the limit of a run, in
+     *                                                                                                                 seconds; the real paths of the files some test covers, null without coverage data
      */
     public static function unchanged(string $cwd, array $paths, float $floor = self::TIME_FLOOR): array
     {
-        $result = ['refusal' => null, 'parallel' => true, 'controlled' => true, 'limit' => $floor];
+        $result = ['refusal' => null, 'parallel' => true, 'controlled' => true, 'limit' => $floor, 'covered' => null];
         $root = realpath($cwd);
 
         if ($root === false) {
@@ -118,6 +199,7 @@ final class MutationCanary
 
         [$seconds, $coverage] = $control;
         $result['limit'] = max($floor, self::TIME_FACTOR * $seconds);
+        $result['covered'] = $coverage === null ? null : array_keys(array_filter($coverage));
 
         $covering = $coverage !== null && self::mutantsCollectCoverage($root);
 
@@ -169,7 +251,7 @@ final class MutationCanary
         }
 
         if ($paths === []) {
-            return self::probeBootstrap($root, $limit);
+            return self::probeBootstrap($root, [], $limit)['refusal'];
         }
 
         $originals = self::originals($root, $paths);
@@ -177,7 +259,15 @@ final class MutationCanary
         $output = '';
 
         foreach ($originals as $path => $original) {
-            [$state, $output] = self::probe($root, $original, [], $limit);
+            [$state, $output, $included] = self::probe($root, $original, [], $limit);
+
+            if ($state === self::IGNORED && in_array($original, self::beforeWrapper($included), true)) {
+                return self::message(
+                    sprintf('%s is already included when Pest starts to serve mutants', $path),
+                    $output,
+                    'PHP never reads it again, so every mutant of it survives whatever the tests assert. Something loads it at startup: an `autoload.files` entry, tests/Pest.php, or a file one of those includes.',
+                );
+            }
 
             if ($state === self::IGNORED) {
                 return self::message(sprintf('%s was included by the tests, but not its mutated version', $path), $output);
@@ -384,9 +474,7 @@ final class MutationCanary
      */
     private static function unchangedRefusal(string $root, string $path, string $original, array $variables, ?string $filter, float $limit, bool $wholeRepository, bool $covering): ?string
     {
-        // Where Pest writes its mutants, so that a bootstrap which reads the mutant finds it where it would
-        $directory = $root.'/vendor/pestphp/pest-plugin-mutate/.temp/mutations';
-        $copy = (MutationRun::temporaryDirectoryWritable($root) ? $directory : sys_get_temp_dir()).'/pollora-unchanged-'.bin2hex(random_bytes(8));
+        $copy = self::copyPath($root);
 
         if (! @copy($original, $copy)) {
             return self::message(sprintf('the harness could not copy %s', $path));
@@ -439,9 +527,22 @@ final class MutationCanary
     }
 
     /**
-     * Probes a source file the harness writes, required by a test it writes.
+     * Where Pest writes its mutants, so that a bootstrap which reads the mutant finds it where it would.
      */
-    private static function probeBootstrap(string $root, float $limit): ?string
+    private static function copyPath(string $root): string
+    {
+        $directory = $root.'/vendor/pestphp/pest-plugin-mutate/.temp/mutations';
+
+        return (MutationRun::temporaryDirectoryWritable($root) ? $directory : sys_get_temp_dir()).'/pollora-unchanged-'.bin2hex(random_bytes(8));
+    }
+
+    /**
+     * Probes a source file the harness writes, required by a test it writes.
+     *
+     * @param  list<string>|null  $covered  See `inspect()`; empty looks for no preloaded file
+     * @return array{refusal: string|null, preloaded: list<string>}
+     */
+    private static function probeBootstrap(string $root, ?array $covered, float $limit): array
     {
         $name = 'PolloraCanary'.bin2hex(random_bytes(6));
         $original = (is_dir($root.'/src') ? $root.'/src/' : $root.'/').$name.'.php';
@@ -455,12 +556,20 @@ final class MutationCanary
 
         try {
             if (@file_put_contents($original, "<?php\n") === false || @file_put_contents($test, $code) === false) {
-                return self::message('the harness could not write its canary files in the repository');
+                return ['refusal' => self::message('the harness could not write its canary files in the repository'), 'preloaded' => []];
             }
 
-            [$state, $output] = self::probe($root, $original, [$test], $limit);
+            [$state, $output, $included] = self::probe($root, $original, [$test], $limit);
 
-            return $state === self::LOADED ? null : self::message('a mutated source file required by a test was not executed', $output);
+            if ($state !== self::LOADED) {
+                return ['refusal' => self::message('a mutated source file required by a test was not executed', $output), 'preloaded' => []];
+            }
+
+            // Served by the wrapper of Pest, the canary is included under the name of the original: only what precedes
+            // that wrapper is beyond it. Included by a bootstrap, under another name, what it loaded before is too.
+            $preloaded = self::sourcesAmong($root, end($included) === $original ? self::beforeWrapper($included) : $included, $covered);
+
+            return ['refusal' => self::redeclarationRefusal($root, $original, $test, $preloaded, $limit), 'preloaded' => array_keys($preloaded)];
         } finally {
             foreach ([$original, $test] as $file) {
                 if (is_file($file)) {
@@ -471,18 +580,110 @@ final class MutationCanary
     }
 
     /**
+     * The files included before Pest put its wrapper on `file`, from a list in the order of inclusion.
+     *
+     * @param  list<string>  $included
+     * @return list<string> Empty when the list does not show the wrapper
+     */
+    private static function beforeWrapper(array $included): array
+    {
+        foreach ($included as $position => $file) {
+            if (str_ends_with(str_replace('\\', '/', $file), self::WRAPPER)) {
+                return array_slice($included, 0, $position);
+            }
+        }
+
+        return [];
+    }
+
+    /**
+     * The source files Pest may mutate among included files.
+     *
+     * @param  list<string>  $included  Real paths
+     * @param  list<string>|null  $covered  See `inspect()`
+     * @return array<string, string> The real path of each, by its path relative to the repository
+     */
+    private static function sourcesAmong(string $root, array $included, ?array $covered): array
+    {
+        $candidates = $covered ?? array_values(self::originals($root, [...ChangedSources::all($root), ...ChangedSources::autoloadFiles($root)]));
+        $sources = [];
+
+        foreach (array_intersect($candidates, $included) as $file) {
+            if (str_starts_with($file, $root.'/') && ! str_starts_with($file, $root.'/vendor/')) {
+                $sources[substr($file, strlen($root) + 1)] = $file;
+            }
+        }
+
+        ksort($sources);
+
+        return $sources;
+    }
+
+    /**
+     * Runs the canary test alone as a mutant of each preloaded file that changes nothing. It runs none of their tests:
+     * what fails it is a bootstrap that loads the mutant of a file PHP has already included, and dies of it.
+     *
+     * @param  array<string, string>  $preloaded
+     */
+    private static function redeclarationRefusal(string $root, string $canary, string $test, array $preloaded, float $limit): ?string
+    {
+        $run = static function (string $original) use ($root, $test, $limit): array {
+            $copy = self::copyPath($root);
+
+            if (! @copy($original, $copy)) {
+                return [-1, 'the harness could not copy '.$original];
+            }
+
+            try {
+                [$code, $output] = self::execute($root, [$test], [...self::environment(), 'PEST_MUTATION_TESTING' => $original, 'PEST_MUTATION_FILE' => $copy], $limit);
+
+                return [$code, $output];
+            } finally {
+                if (is_file($copy)) {
+                    unlink($copy);
+                }
+            }
+        };
+
+        // The canary test must pass as a mutant of its own source, or its failure for another file says nothing
+        if ($preloaded === [] || $run($canary)[0] !== 0) {
+            return null;
+        }
+
+        foreach ($preloaded as $path => $original) {
+            // Twice: one flaky failure is no verdict
+            if ($run($original)[0] === 0) {
+                continue;
+            }
+
+            [$code, $output] = $run($original);
+
+            if ($code !== 0) {
+                return self::message(
+                    sprintf('%s is already included when a mutant would replace it, and the process of a mutant of it that changes nothing dies', $path),
+                    $output,
+                    'Pest counts each of its mutants as caught. A test bootstrap that loads PEST_MUTATION_FILE itself must leave alone an original that get_included_files() already lists (the README shows how).',
+                );
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Runs Pest as the process of one mutant of `$original`.
      *
      * @param  list<string>  $arguments  Arguments of Pest; none runs the whole suite, until the canary stops it
-     * @return array{string, string} Whether the canary ran (`loaded`), the original was included without it
-     *                               (`ignored`) or was not included (`absent`), and what Pest printed
+     * @return array{string, string, list<string>} Whether the canary ran (`loaded`), the original was included without
+     *                                             it (`ignored`) or was not included (`absent`); what Pest printed; the files included, in order, when the canary ran
+     *                                             or, if it did not, at the end of a process that included the original
      */
     private static function probe(string $root, string $original, array $arguments, float $limit): array
     {
         $directory = sys_get_temp_dir().'/pollora-canary-'.bin2hex(random_bytes(8));
 
         if (! @mkdir($directory, 0o700)) {
-            return [self::ABSENT, 'cannot create '.$directory];
+            return [self::ABSENT, 'cannot create '.$directory, []];
         }
 
         [$mutant, $prepend, $loaded, $included] = array_map(
@@ -491,9 +692,9 @@ final class MutationCanary
         );
 
         try {
-            file_put_contents($mutant, sprintf("<?php\n\\file_put_contents(%s, '1');\nexit(0);\n", var_export($loaded, true)));
+            file_put_contents($mutant, sprintf("<?php\n\\file_put_contents(%s, \\json_encode(\\get_included_files()));\nexit(0);\n", var_export($loaded, true)));
             file_put_contents($prepend, sprintf(
-                "<?php\nregister_shutdown_function(static function (): void {\n    if (in_array(%s, get_included_files(), true)) {\n        file_put_contents(%s, '1');\n    }\n});\n",
+                "<?php\nregister_shutdown_function(static function (): void {\n    if (in_array(%s, get_included_files(), true)) {\n        file_put_contents(%s, json_encode(get_included_files()));\n    }\n});\n",
                 var_export($original, true),
                 var_export($included, true),
             ));
@@ -514,7 +715,14 @@ final class MutationCanary
                 default => self::ABSENT,
             };
 
-            return [$state, $output];
+            $list = match ($state) {
+                self::LOADED => $loaded,
+                self::IGNORED => $included,
+                default => null,
+            };
+            $files = $list === null ? null : json_decode((string) file_get_contents($list), true);
+
+            return [$state, $output, is_array($files) ? array_values(array_filter($files, is_string(...))) : []];
         } finally {
             foreach ([$mutant, $prepend, $loaded, $included] as $file) {
                 if (is_file($file)) {
