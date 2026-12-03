@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A whole-repository mutation run says which source files are never mutated.** A file PHP includes before Pest serves mutants (an `autoload.files` entry and what it loads, `tests/Pest.php` and what it loads), or before a bootstrap that loads the mutant itself does, is never replaced: its mutants survive whatever the tests assert, and nothing said so. The run, and `check --mutation-canary`, now list those a test covers. The score is unchanged: it still counts them. A run limited to some files already refused such a file, blaming Patchwork; it now says why.
+- **No score is given when a bootstrap loads the mutant of a file PHP has already included.** Its processes die of the redeclaration and every mutant counts as caught: a file whose test asserts nothing read 100 %. Only the first source file was tried as an unchanged mutant; each file included early now is, with the canary test alone. **The bootstrap the README gave did this**: it now skips an original that `get_included_files()` lists.
+
 ## [0.1.41] - 2026-11-27
 
 ### Fixed

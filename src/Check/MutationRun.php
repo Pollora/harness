@@ -36,7 +36,9 @@ use SplFileInfo;
  * before Pest runs, which is not started when they do not) and a mutated source being executed: otherwise (the suite
  * fails or loops in a mutant's process whatever the file contains, or something else serves the original file) the
  * result has a null score and says why in `unloaded`. When the tests only fail with the variables of a parallel run, the
- * mutants are run in a single process.
+ * mutants are run in a single process. A run of the whole repository lists in `preloaded` the source files PHP had
+ * included before a mutant could replace them: their mutants survive whatever the tests assert, and the score, which
+ * counts them, is not corrected.
  */
 final class MutationRun
 {
@@ -44,7 +46,7 @@ final class MutationRun
 
     /**
      * @param  list<string>  $paths  Source files (relative to $cwd) to mutate; empty mutates everything the tests cover
-     * @return array{score: float|null, summary: string, output: string, empty: bool, unwritable: bool, unloaded?: string}
+     * @return array{score: float|null, summary: string, output: string, empty: bool, unwritable: bool, unloaded?: string, preloaded?: list<string>}
      */
     public static function run(string $cwd, array $paths = []): array
     {
@@ -75,9 +77,17 @@ final class MutationRun
             return [...$result, 'score' => null, 'empty' => false, 'unwritable' => true];
         }
 
-        $refusal = $result['score'] === null ? null : ($unchanged['refusal'] ?? MutationCanary::loaded($cwd, $paths, $unchanged['limit']));
+        if ($result['score'] === null) {
+            return $result;
+        }
 
-        return $refusal === null ? $result : [...$result, 'score' => null, 'unloaded' => $refusal];
+        ['refusal' => $refusal, 'preloaded' => $preloaded] = MutationCanary::verdict($cwd, $paths, $unchanged);
+
+        if ($refusal !== null) {
+            return [...$result, 'score' => null, 'unloaded' => $refusal];
+        }
+
+        return $preloaded === [] ? $result : [...$result, 'preloaded' => $preloaded];
     }
 
     /**
