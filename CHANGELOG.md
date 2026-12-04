@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.43] - 2026-12-04
+
+### Fixed
+
+- **PHPStan is kept below 2.4 for now.** With 2.4.0, released today, Rector 2.8 and 2.9 stop on "array_values(): Argument #1 ($array) must be of type array, null given", so the Rector gate failed in every repository that resolves its dependencies without a lock, whatever the change. The bound will be lifted once a Rector release runs with it; the new findings PHPStan 2.4 reports are to be handled then.
+
 ## [0.1.42] - 2026-12-03
 
 ### Changed
