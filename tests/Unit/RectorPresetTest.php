@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Pollora\Harness\Rector\Preset;
 use Rector\CodeQuality\Rector\BooleanNot\NegatedAndsToPositiveOrsRector;
+use Rector\CodeQuality\Rector\Expression\InlineIfToExplicitIfRector;
 use Rector\CodingStyle\Rector\String_\SimplifyQuoteEscapeRector;
 use Rector\Contract\Rector\RectorInterface;
 use Rector\Php82\Rector\Class_\ReadOnlyClassRector;
@@ -21,4 +22,9 @@ it('keeps the rules that contradict Pint or break an override out of the preset'
         SimplifyQuoteEscapeRector::class,
         ReadOnlyClassRector::class,
     );
+});
+
+it('leaves the `defined() || exit` guard of a WordPress file as it is written', function (): void {
+    // Rector 2.9 rewrites `defined('ABSPATH') || exit;` into an if block; plugins and their tests (McpConnector's architecture test) read the literal line.
+    expect(Preset::SKIPPED)->toContain(InlineIfToExplicitIfRector::class);
 });
