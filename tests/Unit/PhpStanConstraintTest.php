@@ -8,5 +8,7 @@ it('requires the PHPStan 2.4 line together with the Rector release that runs wit
     $composer = json_decode((string) file_get_contents(dirname(__DIR__, 2).'/composer.json'), true, flags: JSON_THROW_ON_ERROR);
 
     expect($composer['require']['phpstan/phpstan'])->toBe('^2.4')
-        ->and($composer['require']['rector/rector'])->toBe('^2.9.3');
+        ->and($composer['require']['rector/rector'])->toBe('^2.9.3')
+        // PHPStan 2.4 calls FuncCall::isPartialFunctionApplication(), added in php-parser 5.9
+        ->and($composer['require']['nikic/php-parser'])->toBe('^5.9');
 });
