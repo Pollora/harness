@@ -7,6 +7,7 @@ namespace Pollora\Harness\Rector;
 use Pollora\Harness\Profile;
 use Rector\CodeQuality\Rector\BooleanNot\NegatedAndsToPositiveOrsRector;
 use Rector\CodeQuality\Rector\ClassMethod\LocallyCalledStaticMethodToNonStaticRector;
+use Rector\CodeQuality\Rector\Expression\InlineIfToExplicitIfRector;
 use Rector\CodingStyle\Rector\String_\SimplifyQuoteEscapeRector;
 use Rector\Config\RectorConfig;
 use Rector\Configuration\RectorConfigBuilder;
@@ -44,6 +45,9 @@ final class Preset
         ArrayToFirstClassCallableRector::class,
         GetDebugTypeRector::class,
         RecastingRemovalRector::class,
+        // `defined('ABSPATH') || exit;` is the guard every WordPress plugin file starts with (the Plugin Handbook writes it so, and tests read the line:
+        // McpConnector's architecture test asserts it in every file). Rector 2.9 turns it into an `if` block, and `defined() || define()` too
+        InlineIfToExplicitIfRector::class,
         // Pint writes `! $x`, these rules write `!$x` and double quotes: the two tools would undo each other
         NegatedAndsToPositiveOrsRector::class,
         SimplifyQuoteEscapeRector::class,
@@ -75,7 +79,6 @@ final class Preset
                 codingStyle: true,
                 typeDeclarations: true,
                 privatization: true,
-                earlyReturn: true,
             )
             ->withPhpSets()
             ->withSkip(self::skips());
