@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.44] - 2026-12-06
+
 ### Changed
 
 - **PHPStan 2.4 is accepted, with the Rector that runs with it.** `phpstan/phpstan` is `^2.4` and `rector/rector` is `^2.9.3` (Rector 2.8 and 2.9.0 to 2.9.2 stop on PHPStan 2.4; 2.9.3 requires it). This lifts the bound of 0.1.43. PHPStan 2.4 reports new findings in some repositories: they are handled there, not hidden by the harness.
