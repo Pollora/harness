@@ -604,6 +604,8 @@ jobs:
         env:
           COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
         run: |
+          # GitHub runs this step as `bash -e {0}`, without pipefail: a pipeline then has the status of `tee`, and a tool that fails (an error of its own, not a break found) reads as success
+          set -o pipefail
           tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
           if [ -z "$tag" ]; then
             echo "::notice::No release tag yet: nothing to compare the API with."
