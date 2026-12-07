@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The "PHP API compatibility (QA-05)" job fails when the tool fails.** The step piped `roave-backward-compatibility-check` through `tee`, and GitHub runs a `run:` step that names no shell as `bash -e`, without pipefail: the status was that of `tee`, so a tool that stopped on its own error (an invalid PSR mapping prefix in a dependency's `composer.json`, for one) left the job green while nothing had been compared. The step now sets `pipefail`. **A repository where the tool failed silently turns red** (advisory, not blocking, in observe mode; blocking in enforce mode, unless the pull request carries the `breaking` label); one where it runs and finds nothing is unchanged. A test runs the step's script with a stand-in tool.
+
 ## [0.1.44] - 2026-12-06
 
 ### Changed
