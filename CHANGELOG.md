@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **QA-05 reads the classes a package declares as optional.** The tool installs each side without development dependencies, so a class extending, or naming in a signature, something from an optional package (`illuminate/support`, `symfony/console`, `wp-cli/wp-cli`) or from WordPress could not be reflected, and the job ended on "The API could not be compared". It now installs the development dependencies, gives the older release those the branch added since, and serves the WordPress stubs as an autoloaded package where the repository requires them for analysis. These changes exist in commits made for the check only.
+- **A symbol QA-05 cannot read no longer hides a break.** One unreadable symbol turned the whole job into a warning, whatever else was reported. The warning now applies only when every change reported is such a symbol, and names them. **A repository with a break it did not see turns red.**
+
 ## [0.1.46] - 2026-12-07
 
 ### Fixed
