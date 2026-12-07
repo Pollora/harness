@@ -27,16 +27,25 @@ if (! function_exists('contractJobScript')) {
     /**
      * A throwaway repository, built by the given git commands.
      *
-     * `commit <message>` makes an empty commit; anything else is passed to git as is.
+     * `commit <message>` makes a commit, empty if nothing is staged; `manifest <json>` stages a composer.json; anything
+     * else is passed to git as is.
      *
      * @param  list<string>  $commands
+     * @param  array<string, mixed>  $manifest  The composer.json of the first commit
      */
-    function contractJobRepository(array $commands): string
+    function contractJobRepository(array $commands, array $manifest = ['name' => 'acme/library']): string
     {
         $dir = harnessTempDir();
         $git = 'git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false';
 
-        foreach (['init -q -b main', ...$commands] as $command) {
+        file_put_contents($dir.'/composer.json', (string) json_encode($manifest));
+
+        foreach (['init -q -b main', 'add composer.json', ...$commands] as $command) {
+            if (str_starts_with($command, 'manifest ')) {
+                file_put_contents($dir.'/composer.json', substr($command, 9));
+                $command = 'add composer.json';
+            }
+
             $command = preg_replace('/^commit (\S+)$/', 'commit -q --allow-empty -m $1', $command);
             exec('cd '.escapeshellarg($dir)." && {$git} {$command} 2>&1", $output, $status);
 
@@ -54,15 +63,18 @@ if (! function_exists('contractJobScript')) {
      * @param  string  $toolOutput  What the tool prints
      * @param  int  $toolStatus  The exit status of the tool
      * @param  list<string>|null  $history  The git commands that build the repository; one release tag by default
+     * @param  array<string, mixed>  $manifest  The composer.json of the first commit
      * @return array{int, string}
      */
-    function contractJobRun(string $toolOutput, int $toolStatus, ?array $history = null): array
+    function contractJobRun(string $toolOutput, int $toolStatus, ?array $history = null, array $manifest = ['name' => 'acme/library']): array
     {
         $bin = harnessTempDir();
-        $repository = contractJobRepository($history ?? ['commit first', 'tag v1.0.0']);
+        $repository = contractJobRepository($history ?? ['commit first', 'tag v1.0.0'], $manifest);
 
+        mkdir($bin.'/php-stubs/wordpress-stubs', 0o755, true);
+        file_put_contents($bin.'/php-stubs/wordpress-stubs/wordpress-stubs.php', "<?php\n");
         file_put_contents($bin.'/composer', "#!/bin/bash\n[ \"\$2\" = config ] && echo '{$bin}'\nexit 0\n");
-        file_put_contents($bin.'/roave-backward-compatibility-check', "#!/bin/bash\necho \"called with \$1\"\ncat <<'OUTPUT'\n{$toolOutput}\nOUTPUT\nexit {$toolStatus}\n");
+        file_put_contents($bin.'/roave-backward-compatibility-check', "#!/bin/bash\nfrom=\${1#--from=}\nto=\${2#--to=}\necho \"compared with \$(git tag --points-at \"\$from^\" --list 'v[0-9]*')\"\necho \"arguments \$*\"\necho \"from \$(git show \"\$from:composer.json\" | jq -c .)\"\necho \"to \$(git show \"\$to:composer.json\" | jq -c .)\"\ncat <<'OUTPUT'\n{$toolOutput}\nOUTPUT\nexit {$toolStatus}\n");
         chmod($bin.'/composer', 0o755);
         chmod($bin.'/roave-backward-compatibility-check', 0o755);
 
@@ -104,7 +116,83 @@ it('keeps warning, not failing, when a parent class is out of the reach of the a
     [$code, $output] = contractJobRun('Class "WP_CLI_Command" could not be found in the located source', 1);
 
     expect($code)->toBe(0, $output)
-        ->and($output)->toContain('::warning::The API could not be compared');
+        ->and($output)->toContain('::warning::The API could not be compared in full: no package autoloads WP_CLI_Command.');
+});
+
+it('keeps warning when every change reported is a symbol that could not be read', function (): void {
+    $unread = '::error file=src/A.php,line=3::Roave\BetterReflection\Reflection\ReflectionClass "Acme\Base" could not be found in the located source';
+    [$code, $output] = contractJobRun("{$unread}\n{$unread}\n2 backwards-incompatible changes detected", 3);
+
+    expect($code)->toBe(0, $output)
+        ->and($output)->toContain('no package autoloads Acme\Base.');
+});
+
+it('fails on a break reported beside a symbol that could not be read', function (): void {
+    [$code, $output] = contractJobRun(
+        '::error file=src/A.php,line=3::Roave\BetterReflection\Reflection\ReflectionClass "Acme\Base" could not be found in the located source'."\n"
+        ."::error file=src/B.php,line=9::Method Acme\\B#run() was removed\n"
+        .'2 backwards-incompatible changes detected',
+        3,
+    );
+
+    expect($code)->toBe(3, $output)
+        ->and($output)->not->toContain('::warning::');
+});
+
+it('requires, on both sides, what the project suggests and develops against, and no other development tool', function (): void {
+    $old = ['name' => 'acme/library', 'require' => ['acme/runtime' => '^1.0'], 'require-dev' => ['acme/optional' => '^1.0']];
+    $new = [
+        'name' => 'acme/library',
+        'require' => ['acme/runtime' => '^1.0'],
+        'require-dev' => ['acme/optional' => '^2.0', 'acme/added' => '^3.0', 'acme/linter' => '^1.0'],
+        'suggest' => ['acme/optional' => 'why', 'acme/added' => 'why', 'acme/never-installed' => 'why'],
+    ];
+
+    [$code, $output] = contractJobRun('', 0, ['commit first', 'tag v1.0.0', 'manifest '.json_encode($new), 'commit second'], $old);
+
+    preg_match('/^from (.*)$/m', $output, $from);
+    preg_match('/^to (.*)$/m', $output, $to);
+    $from = json_decode($from[1] ?? '', true);
+    $to = json_decode($to[1] ?? '', true);
+
+    expect($code)->toBe(0, $output)
+        ->and($from['require'])->toEqual(['acme/runtime' => '^1.0', 'acme/optional' => '^1.0', 'acme/added' => '^3.0'])
+        ->and($to['require'])->toEqual(['acme/runtime' => '^1.0', 'acme/optional' => '^2.0', 'acme/added' => '^3.0'])
+        // The other development dependencies stay: they weigh on what Composer resolves for the runtime ones
+        ->and($from)->not->toHaveKey('require-dev.acme/optional')
+        ->and($to['require-dev'])->toBe(['acme/linter' => '^1.0'])
+        ->and($output)->not->toContain('--install-development-dependencies');
+});
+
+it('requires, on both sides, the packages a project names for this check only', function (): void {
+    $manifest = ['name' => 'acme/library', 'extra' => ['pollora-qa' => ['api-check-require' => ['acme/parent' => '^2.0']]]];
+
+    [$code, $output] = contractJobRun('', 0, ['commit first', 'tag v1.0.0', 'manifest '.json_encode($manifest), 'commit second']);
+
+    preg_match('/^from (.*)$/m', $output, $from);
+    preg_match('/^to (.*)$/m', $output, $to);
+
+    expect($code)->toBe(0, $output)
+        ->and(json_decode($from[1] ?? '', true)['require'])->toBe(['acme/parent' => '^2.0'])
+        ->and(json_decode($to[1] ?? '', true)['require'])->toBe(['acme/parent' => '^2.0']);
+});
+
+it('serves the WordPress classes as a package to a repository analysed against WordPress, and to no other', function (): void {
+    [, $without] = contractJobRun('', 0);
+    [$code, $with] = contractJobRun('', 0, null, ['name' => 'acme/plugin', 'require-dev' => ['szepeviktor/phpstan-wordpress' => '^2.0']]);
+
+    preg_match('/^from (.*)$/m', $with, $from);
+    preg_match('/^to (.*)$/m', $with, $to);
+
+    expect($code)->toBe(0, $with)
+        ->and($without)->not->toContain('harness/wordpress-classes');
+
+    foreach ([$from[1] ?? '', $to[1] ?? ''] as $json) {
+        $manifest = json_decode($json, true);
+
+        expect($manifest['require'])->toHaveKey('harness/wordpress-classes')
+            ->and($manifest['repositories'][0]['type'])->toBe('path');
+    }
 });
 
 it('has nothing to compare before the first release', function (): void {
@@ -127,7 +215,7 @@ it('compares with the release made by merging the branch, though the branch does
     ]);
 
     expect($code)->toBe(0, $output)
-        ->and($output)->toContain('called with --from=v1.1.0');
+        ->and($output)->toContain('compared with v1.1.0');
 });
 
 it('ignores a newer release that took nothing from a maintenance branch', function (): void {
@@ -138,7 +226,7 @@ it('ignores a newer release that took nothing from a maintenance branch', functi
         'switch -q 1.x', 'commit more',
     ]);
 
-    expect($output)->toContain('called with --from=v1.0.1');
+    expect($output)->toContain('compared with v1.0.1');
 });
 
 it('takes a release over its own pre-releases, and skips tags that are not versions', function (): void {
@@ -146,7 +234,7 @@ it('takes a release over its own pre-releases, and skips tags that are not versi
         'commit first', 'tag v1.1.0-beta.2', 'commit second', 'tag v1.1.0', 'tag zz-marker', 'commit third',
     ]);
 
-    expect($output)->toContain('called with --from=v1.1.0'.PHP_EOL);
+    expect($output)->toContain('compared with v1.1.0'.PHP_EOL);
 });
 
 it('keeps its own last release when the history carries higher tags of another package', function (): void {
@@ -156,5 +244,5 @@ it('keeps its own last release when the history carries higher tags of another p
         'commit extracted', 'tag v0.1.0', 'commit next',
     ]);
 
-    expect($output)->toContain('called with --from=v0.1.0'.PHP_EOL);
+    expect($output)->toContain('compared with v0.1.0'.PHP_EOL);
 });

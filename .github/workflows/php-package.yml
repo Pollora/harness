@@ -621,11 +621,52 @@ jobs:
             exit 0
           fi
           composer global require roave/backward-compatibility-check --no-interaction --no-progress
+          # The tool installs each side from the composer.json of that revision, and reads a class only if a package autoloads it. WordPress declares its own classes without any autoloader: where the repository analyses against WordPress, the stubs are served as a package, to the check only
+          wordpress=''
+          if jq -e '.["require-dev"] // {} | has("szepeviktor/phpstan-wordpress") or has("php-stubs/wordpress-stubs")' composer.json > /dev/null; then
+            composer global require php-stubs/wordpress-stubs --no-interaction --no-progress
+            wordpress=$(mktemp -d)
+            cp "$(composer global config vendor-dir --absolute)/php-stubs/wordpress-stubs/wordpress-stubs.php" "$wordpress/"
+            echo '{"name": "harness/wordpress-classes", "version": "1.0.0", "autoload": {"classmap": ["wordpress-stubs.php"]}}' > "$wordpress/composer.json"
+          fi
+          head_manifest=$(git show HEAD:composer.json)
+          # A commit that only this check sees. An optional class a public API relies on comes from a package the project suggests and requires for development, or, where its tests must not install it, one named in extra.pollora-qa.api-check-require. Those are required there, in the older release too. Not every development dependency: the tool stops on some (laravel/pint maps a directory its archive does not have). The others stay declared, since they weigh on the resolution (orchestra/testbench brings laravel/framework, which then stands for the illuminate/* packages)
+          prepare() {
+            local index manifest blob tree commit
+            manifest=$(git show "$1:composer.json" | jq --argjson head "$head_manifest" --arg wordpress "$wordpress" '
+              (.["require-dev"] // {}) as $own
+              | ($head["require-dev"] // {}) as $dev
+              | ([$head.suggest | objects | keys[] | select($dev[.] != null) | {key: ., value: ($own[.] // $dev[.])}] | from_entries) as $optional
+              | .require = ($optional + (($head.extra | objects | .["pollora-qa"]["api-check-require"]) // {}) + (.require // {}))
+              | .require as $require
+              | if has("require-dev") then .["require-dev"] |= with_entries(select(.key as $name | $require | has($name) | not)) else . end
+              | if $wordpress == "" then . else
+                  {type: "path", url: $wordpress, options: {symlink: false}} as $repository
+                  | .require["harness/wordpress-classes"] = "1.0.0"
+                  | .repositories = (if (.repositories | type) == "object" then .repositories + {"harness-wordpress-classes": $repository} else [$repository] + (.repositories // []) end)
+                end')
+            index=$(mktemp -u)
+            GIT_INDEX_FILE=$index git read-tree "$1^{tree}"
+            blob=$(git hash-object -w --stdin <<< "$manifest")
+            GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,$blob,composer.json"
+            # A committed lock file would not hold the packages just added
+            GIT_INDEX_FILE=$index git update-index --force-remove composer.lock
+            tree=$(GIT_INDEX_FILE=$index git write-tree)
+            commit=$(git -c user.name=harness -c user.email=harness@example.invalid -c commit.gpgsign=false commit-tree "$tree" -p "$1^{commit}" -m 'Dependencies for the API check')
+            git branch -f "$2" "$commit"
+            rm -f "$index"
+          }
+          prepare "$tag" harness-api-from
+          prepare HEAD harness-api-to
+          echo "Comparing the PHP API with $tag"
           status=0
-          "$(composer global config bin-dir --absolute)/roave-backward-compatibility-check" --from="$tag" --format=github-actions 2>&1 | tee /tmp/bc-check.log || status=$?
-          # A class extending one that no autoloader maps (WP-CLI's WP_CLI_Command is loaded by its bootstrap) cannot be reflected: that is a limit of the tool, not a break
-          if [ "$status" -ne 0 ] && grep -q 'could not be found in the located source' /tmp/bc-check.log; then
-            echo "::warning::The API could not be compared: a parent class is not reachable by the autoloader. Check the public API by hand."
+          "$(composer global config bin-dir --absolute)/roave-backward-compatibility-check" --from=harness-api-from --to=harness-api-to --format=github-actions 2>&1 | tee /tmp/bc-check.log || status=$?
+          # A symbol that no package autoloads cannot be reflected: that is a limit of the tool, not a break. It excuses nothing else: each such check is counted among the changes, so any change above that count is a real one
+          unread=$(grep -c 'could not be found in the located source' /tmp/bc-check.log || true)
+          total=$(grep -oE '[0-9]+ backwards-incompatible changes detected' /tmp/bc-check.log | grep -oE '^[0-9]+' || true)
+          if [ "$status" -ne 0 ] && [ "$unread" -gt 0 ] && { [ -z "$total" ] || [ "$total" -eq "$unread" ]; }; then
+            names=$(grep -oE '"[^"]+" could not be found in the located source' /tmp/bc-check.log | cut -d'"' -f2 | sort -u | paste -sd' ' -)
+            echo "::warning::The API could not be compared in full: no package autoloads $names. List the package that declares it in suggest and require-dev, or in extra.pollora-qa.api-check-require, or check by hand the public API that uses it."
             exit 0
           fi
           exit "$status"

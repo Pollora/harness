@@ -579,6 +579,12 @@ Projects built on Pollora rely on more than PHP signatures: the attributes and t
 
 In CI, a pull request that changes the surface needs a label (QA-04): `api-change` when it only adds entries (a minor version), `breaking` when it removes or changes one, or adds a required parameter to an existing attribute (a major version, after a deprecation). The diff shows exactly what a release changes for its users. PHP signatures are compared with the latest tag by `roave/backward-compatibility-check` (QA-05).
 
+QA-05 can only compare what it can read: a class that extends, or names in a signature, a symbol no Composer package autoloads is reported as a warning, not compared. On both sides the job requires the packages `composer.json` lists both in `suggest` and in `require-dev`, and the WordPress classes where the repository requires `szepeviktor/phpstan-wordpress` or `php-stubs/wordpress-stubs`. A package that declares an optional parent class and must not be installed for the tests is named for this job only:
+
+```json
+"extra": { "pollora-qa": { "api-check-require": { "wp-cli/cron-command": "^2.3" } } }
+```
+
 ## Distribution archive
 
 Composer installs a package from the archive GitHub builds with `git archive`. Without `export-ignore` lines in `.gitattributes`, the tests, the CI workflows, the tool configuration and the agent files (including the ones `init` adds) travel with every install. The **Distribution archive** gate (QA-06) builds that archive and fails when a development file is in it, listing the lines to add. `pollora-qa archive --fix` writes them, and `init` adds the ones for the files it creates.
