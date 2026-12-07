@@ -630,7 +630,7 @@ jobs:
             echo '{"name": "harness/wordpress-classes", "version": "1.0.0", "autoload": {"classmap": ["wordpress-stubs.php"]}}' > "$wordpress/composer.json"
           fi
           head_manifest=$(git show HEAD:composer.json)
-          # A commit that only this check sees. An optional class a public API relies on comes from a package the project suggests and requires for development, or, where its tests must not install it, one named in extra.pollora-qa.api-check-require. Those are required there, in the older release too. Not every development dependency: the tool stops on some (laravel/pint maps a directory its archive does not have)
+          # A commit that only this check sees. An optional class a public API relies on comes from a package the project suggests and requires for development, or, where its tests must not install it, one named in extra.pollora-qa.api-check-require. Those are required there, in the older release too. Not every development dependency: the tool stops on some (laravel/pint maps a directory its archive does not have). The others stay declared, since they weigh on the resolution (orchestra/testbench brings laravel/framework, which then stands for the illuminate/* packages)
           prepare() {
             local index manifest blob tree commit
             manifest=$(git show "$1:composer.json" | jq --argjson head "$head_manifest" --arg wordpress "$wordpress" '
@@ -638,7 +638,8 @@ jobs:
               | ($head["require-dev"] // {}) as $dev
               | ([$head.suggest | objects | keys[] | select($dev[.] != null) | {key: ., value: ($own[.] // $dev[.])}] | from_entries) as $optional
               | .require = ($optional + (($head.extra | objects | .["pollora-qa"]["api-check-require"]) // {}) + (.require // {}))
-              | del(.["require-dev"])
+              | .require as $require
+              | if has("require-dev") then .["require-dev"] |= with_entries(select(.key as $name | $require | has($name) | not)) else . end
               | if $wordpress == "" then . else
                   {type: "path", url: $wordpress, options: {symlink: false}} as $repository
                   | .require["harness/wordpress-classes"] = "1.0.0"

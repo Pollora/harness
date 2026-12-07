@@ -158,8 +158,9 @@ it('requires, on both sides, what the project suggests and develops against, and
     expect($code)->toBe(0, $output)
         ->and($from['require'])->toEqual(['acme/runtime' => '^1.0', 'acme/optional' => '^1.0', 'acme/added' => '^3.0'])
         ->and($to['require'])->toEqual(['acme/runtime' => '^1.0', 'acme/optional' => '^2.0', 'acme/added' => '^3.0'])
-        ->and($from)->not->toHaveKey('require-dev')
-        ->and($to)->not->toHaveKey('require-dev')
+        // The other development dependencies stay: they weigh on what Composer resolves for the runtime ones
+        ->and($from)->not->toHaveKey('require-dev.acme/optional')
+        ->and($to['require-dev'])->toBe(['acme/linter' => '^1.0'])
         ->and($output)->not->toContain('--install-development-dependencies');
 });
 
