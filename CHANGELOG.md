@@ -6,6 +6,15 @@
 
 - **The "PHP API compatibility (QA-05)" job fails when the tool fails.** The step piped `roave-backward-compatibility-check` through `tee`, and GitHub runs a `run:` step that names no shell as `bash -e`, without pipefail: the status was that of `tee`, so a tool that stopped on its own error (an invalid PSR mapping prefix in a dependency's `composer.json`, for one) left the job green while nothing had been compared. The step now sets `pipefail`. **A repository where the tool failed silently turns red** (advisory, not blocking, in observe mode; blocking in enforce mode, unless the pull request carries the `breaking` label); one where it runs and finds nothing is unchanged. A test runs the step's script with a stand-in tool.
 
+## [0.1.44] - 2026-12-06
+
+### Changed
+
+- **PHPStan 2.4 is accepted, with the Rector that runs with it.** `phpstan/phpstan` is `^2.4` and `rector/rector` is `^2.9.3` (Rector 2.8 and 2.9.0 to 2.9.2 stop on PHPStan 2.4; 2.9.3 requires it). This lifts the bound of 0.1.43. PHPStan 2.4 reports new findings in some repositories: they are handled there, not hidden by the harness.
+- `nikic/php-parser` is `^5.9`: PHPStan 2.4 calls `FuncCall::isPartialFunctionApplication()`, which php-parser has from 5.9; with an older one (the lowest the constraint allowed) the PHPStan rule tests die with "Call to undefined method".
+- **The Rector preset skips `InlineIfToExplicitIfRector`.** Rector 2.9 turned it on in the code-quality set. It rewrites `defined('ABSPATH') || exit;`, the guard every WordPress plugin file begins with (McpConnector's architecture test asserts the line in each file), and `defined('X') || define('X', ...)`. Both are conventions of WordPress code, so the rule is skipped for every repository. A repository that wants it removes the skip in its own `rector.php`.
+- The preset no longer passes `earlyReturn: true` to `withPreparedSets()`: Rector 2.9 deprecates it (its rules moved to the code-quality and coding-style sets, which the preset already enables) and prints a warning on every run.
+
 ## [0.1.43] - 2026-12-04
 
 ### Fixed
