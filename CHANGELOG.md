@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.46] - 2026-12-07
+
 ### Fixed
 
 - **QA-05 compares with the latest release on a Gitflow branch too.** The job took the tag `git describe` answers, that is, the last one the branch contains. Where a release is the merge of `develop` into `main` and the tag sits on that merge, `develop` does not contain it: on `pollora/framework` the job compared with a release several versions old, and failed there on a dependency that release still had. The job still starts from that tag, and replaces it by a higher one only when that release was made by merging the branch and contains the former. Everywhere else, tags inherited from another history included, it compares with the same release as before.
