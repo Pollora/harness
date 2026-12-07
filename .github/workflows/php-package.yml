@@ -606,7 +606,16 @@ jobs:
         run: |
           # GitHub runs this step as `bash -e {0}`, without pipefail: a pipeline then has the status of `tee`, and a tool that fails (an error of its own, not a break found) reads as success
           set -o pipefail
-          tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          # The last release the branch contains, unless a later one was made by merging the branch: Gitflow tags the merge of `develop` into `main`, which `develop` does not contain. A later one contains the former, so tags inherited from another history are not mistaken for releases
+          tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --match '[0-9]*' 2>/dev/null || true)
+          for candidate in $(git -c versionsort.suffix=- tag --sort=-v:refname --list 'v[0-9]*' '[0-9]*'); do
+            [ "$candidate" != "$tag" ] || break
+            git merge-base --is-ancestor "$candidate^2" HEAD 2>/dev/null || continue
+            if [ -z "$tag" ] || git merge-base --is-ancestor "$tag^{commit}" "$candidate^{commit}"; then
+              tag=$candidate
+              break
+            fi
+          done
           if [ -z "$tag" ]; then
             echo "::notice::No release tag yet: nothing to compare the API with."
             exit 0
