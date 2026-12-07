@@ -630,15 +630,18 @@ jobs:
             echo '{"name": "harness/wordpress-classes", "version": "1.0.0", "autoload": {"classmap": ["wordpress-stubs.php"]}}' > "$wordpress/composer.json"
           fi
           head_manifest=$(git show HEAD:composer.json)
-          # A commit that only this check sees: the revision, with the development dependencies the branch has and it lacks, so that a class the older release extends can be read as well. A package a project must not install for its tests (it would load the real class they replace) is named in extra.pollora-qa.api-check-require instead
+          # A commit that only this check sees. An optional class a public API relies on comes from a package the project suggests and requires for development, or, where its tests must not install it, one named in extra.pollora-qa.api-check-require. Those are required there, in the older release too. Not every development dependency: the tool stops on some (laravel/pint maps a directory its archive does not have)
           prepare() {
             local index manifest blob tree commit
             manifest=$(git show "$1:composer.json" | jq --argjson head "$head_manifest" --arg wordpress "$wordpress" '
-              (.require // {}) as $require
-              | .["require-dev"] = ((($head["require-dev"] // {}) | with_entries(select(.key as $name | $require | has($name) | not))) + (.["require-dev"] // {}) + (($head.extra? | objects | .["pollora-qa"]["api-check-require"]) // {}))
+              (.["require-dev"] // {}) as $own
+              | ($head["require-dev"] // {}) as $dev
+              | ([$head.suggest | objects | keys[] | select($dev[.] != null) | {key: ., value: ($own[.] // $dev[.])}] | from_entries) as $optional
+              | .require = ($optional + (($head.extra | objects | .["pollora-qa"]["api-check-require"]) // {}) + (.require // {}))
+              | del(.["require-dev"])
               | if $wordpress == "" then . else
                   {type: "path", url: $wordpress, options: {symlink: false}} as $repository
-                  | .["require-dev"]["harness/wordpress-classes"] = "1.0.0"
+                  | .require["harness/wordpress-classes"] = "1.0.0"
                   | .repositories = (if (.repositories | type) == "object" then .repositories + {"harness-wordpress-classes": $repository} else [$repository] + (.repositories // []) end)
                 end')
             index=$(mktemp -u)
@@ -656,7 +659,7 @@ jobs:
           prepare HEAD harness-api-to
           echo "Comparing the PHP API with $tag"
           status=0
-          "$(composer global config bin-dir --absolute)/roave-backward-compatibility-check" --from=harness-api-from --to=harness-api-to --install-development-dependencies --format=github-actions 2>&1 | tee /tmp/bc-check.log || status=$?
+          "$(composer global config bin-dir --absolute)/roave-backward-compatibility-check" --from=harness-api-from --to=harness-api-to --format=github-actions 2>&1 | tee /tmp/bc-check.log || status=$?
           # A symbol that no package autoloads cannot be reflected: that is a limit of the tool, not a break. It excuses nothing else: each such check is counted among the changes, so any change above that count is a real one
           unread=$(grep -c 'could not be found in the located source' /tmp/bc-check.log || true)
           total=$(grep -oE '[0-9]+ backwards-incompatible changes detected' /tmp/bc-check.log | grep -oE '^[0-9]+' || true)

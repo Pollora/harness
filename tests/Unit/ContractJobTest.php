@@ -139,41 +139,41 @@ it('fails on a break reported beside a symbol that could not be read', function 
         ->and($output)->not->toContain('::warning::');
 });
 
-it('installs the development dependencies on both sides, where the optional parent classes are', function (): void {
-    [$code, $output] = contractJobRun('', 0);
+it('requires, on both sides, what the project suggests and develops against, and no other development tool', function (): void {
+    $old = ['name' => 'acme/library', 'require' => ['acme/runtime' => '^1.0'], 'require-dev' => ['acme/optional' => '^1.0']];
+    $new = [
+        'name' => 'acme/library',
+        'require' => ['acme/runtime' => '^1.0'],
+        'require-dev' => ['acme/optional' => '^2.0', 'acme/added' => '^3.0', 'acme/linter' => '^1.0'],
+        'suggest' => ['acme/optional' => 'why', 'acme/added' => 'why', 'acme/never-installed' => 'why'],
+    ];
 
-    expect($code)->toBe(0, $output)
-        ->and($output)->toContain('--install-development-dependencies');
-});
-
-it('gives the older release the development dependencies the branch added, keeping its own constraints', function (): void {
-    $old = ['name' => 'acme/library', 'require' => ['acme/runtime' => '^1.0'], 'require-dev' => ['acme/tool' => '^1.0']];
-    $new = ['name' => 'acme/library', 'require' => ['acme/runtime' => '^1.0'], 'require-dev' => ['acme/tool' => '^2.0', 'acme/parent' => '^3.0', 'acme/runtime' => '^1.0']];
-
-    [$code, $output] = contractJobRun('', 0, [
-        'commit first', 'tag v1.0.0',
-        'manifest '.json_encode($new), 'commit second',
-    ], $old);
+    [$code, $output] = contractJobRun('', 0, ['commit first', 'tag v1.0.0', 'manifest '.json_encode($new), 'commit second'], $old);
 
     preg_match('/^from (.*)$/m', $output, $from);
     preg_match('/^to (.*)$/m', $output, $to);
+    $from = json_decode($from[1] ?? '', true);
+    $to = json_decode($to[1] ?? '', true);
 
     expect($code)->toBe(0, $output)
-        ->and(json_decode($from[1] ?? '', true)['require-dev'])->toEqual(['acme/tool' => '^1.0', 'acme/parent' => '^3.0'])
-        ->and(json_decode($to[1] ?? '', true)['require-dev'])->toEqual($new['require-dev']);
+        ->and($from['require'])->toEqual(['acme/runtime' => '^1.0', 'acme/optional' => '^1.0', 'acme/added' => '^3.0'])
+        ->and($to['require'])->toEqual(['acme/runtime' => '^1.0', 'acme/optional' => '^2.0', 'acme/added' => '^3.0'])
+        ->and($from)->not->toHaveKey('require-dev')
+        ->and($to)->not->toHaveKey('require-dev')
+        ->and($output)->not->toContain('--install-development-dependencies');
 });
 
-it('adds, on both sides, the packages a project names for this check only', function (): void {
+it('requires, on both sides, the packages a project names for this check only', function (): void {
     $manifest = ['name' => 'acme/library', 'extra' => ['pollora-qa' => ['api-check-require' => ['acme/parent' => '^2.0']]]];
 
-    [$code, $output] = contractJobRun('', 0, ['commit first', 'tag v1.0.0', 'manifest '.json_encode($manifest), 'commit second'], ['name' => 'acme/library']);
+    [$code, $output] = contractJobRun('', 0, ['commit first', 'tag v1.0.0', 'manifest '.json_encode($manifest), 'commit second']);
 
     preg_match('/^from (.*)$/m', $output, $from);
     preg_match('/^to (.*)$/m', $output, $to);
 
     expect($code)->toBe(0, $output)
-        ->and(json_decode($from[1] ?? '', true)['require-dev'])->toBe(['acme/parent' => '^2.0'])
-        ->and(json_decode($to[1] ?? '', true)['require-dev'])->toBe(['acme/parent' => '^2.0']);
+        ->and(json_decode($from[1] ?? '', true)['require'])->toBe(['acme/parent' => '^2.0'])
+        ->and(json_decode($to[1] ?? '', true)['require'])->toBe(['acme/parent' => '^2.0']);
 });
 
 it('serves the WordPress classes as a package to a repository analysed against WordPress, and to no other', function (): void {
@@ -189,7 +189,7 @@ it('serves the WordPress classes as a package to a repository analysed against W
     foreach ([$from[1] ?? '', $to[1] ?? ''] as $json) {
         $manifest = json_decode($json, true);
 
-        expect($manifest['require-dev'])->toHaveKey('harness/wordpress-classes')
+        expect($manifest['require'])->toHaveKey('harness/wordpress-classes')
             ->and($manifest['repositories'][0]['type'])->toBe('path');
     }
 });
