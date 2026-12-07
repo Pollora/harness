@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.47] - 2026-12-07
+
 ### Fixed
 
 - **QA-05 reads the optional classes a package builds on.** The tool installs each side without development dependencies, so a class extending, or naming in a signature, something from an optional package (`illuminate/support`, `symfony/console`, `wp-cli/wp-cli`) or from WordPress could not be reflected, and the job ended on "The API could not be compared". Both sides now require the packages that `composer.json` lists in `suggest` and in `require-dev`, those named in `extra.pollora-qa.api-check-require` (for a package the tests must not install: `wp-cli/cron-command` loads the real `WP_CLI` where they declare a fake one), and the WordPress stubs as an autoloaded package where the repository requires them for analysis. These changes exist in commits made for the check only.
