@@ -163,6 +163,19 @@ it('gives the older release the development dependencies the branch added, keepi
         ->and(json_decode($to[1] ?? '', true)['require-dev'])->toEqual($new['require-dev']);
 });
 
+it('adds, on both sides, the packages a project names for this check only', function (): void {
+    $manifest = ['name' => 'acme/library', 'extra' => ['pollora-qa' => ['api-check-require' => ['acme/parent' => '^2.0']]]];
+
+    [$code, $output] = contractJobRun('', 0, ['commit first', 'tag v1.0.0', 'manifest '.json_encode($manifest), 'commit second'], ['name' => 'acme/library']);
+
+    preg_match('/^from (.*)$/m', $output, $from);
+    preg_match('/^to (.*)$/m', $output, $to);
+
+    expect($code)->toBe(0, $output)
+        ->and(json_decode($from[1] ?? '', true)['require-dev'])->toBe(['acme/parent' => '^2.0'])
+        ->and(json_decode($to[1] ?? '', true)['require-dev'])->toBe(['acme/parent' => '^2.0']);
+});
+
 it('serves the WordPress classes as a package to a repository analysed against WordPress, and to no other', function (): void {
     [, $without] = contractJobRun('', 0);
     [$code, $with] = contractJobRun('', 0, null, ['name' => 'acme/plugin', 'require-dev' => ['szepeviktor/phpstan-wordpress' => '^2.0']]);

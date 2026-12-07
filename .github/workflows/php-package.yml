@@ -630,12 +630,12 @@ jobs:
             echo '{"name": "harness/wordpress-classes", "version": "1.0.0", "autoload": {"classmap": ["wordpress-stubs.php"]}}' > "$wordpress/composer.json"
           fi
           head_manifest=$(git show HEAD:composer.json)
-          # A commit that only this check sees: the revision, with the development dependencies the branch has and it lacks, so that a class the older release extends can be read as well
+          # A commit that only this check sees: the revision, with the development dependencies the branch has and it lacks, so that a class the older release extends can be read as well. A package a project must not install for its tests (it would load the real class they replace) is named in extra.pollora-qa.api-check-require instead
           prepare() {
             local index manifest blob tree commit
             manifest=$(git show "$1:composer.json" | jq --argjson head "$head_manifest" --arg wordpress "$wordpress" '
               (.require // {}) as $require
-              | .["require-dev"] = ((($head["require-dev"] // {}) | with_entries(select(.key as $name | $require | has($name) | not))) + (.["require-dev"] // {}))
+              | .["require-dev"] = ((($head["require-dev"] // {}) | with_entries(select(.key as $name | $require | has($name) | not))) + (.["require-dev"] // {}) + (($head.extra? | objects | .["pollora-qa"]["api-check-require"]) // {}))
               | if $wordpress == "" then . else
                   {type: "path", url: $wordpress, options: {symlink: false}} as $repository
                   | .["require-dev"]["harness/wordpress-classes"] = "1.0.0"
