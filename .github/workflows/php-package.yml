@@ -665,7 +665,7 @@ jobs:
           total=$(grep -oE '[0-9]+ backwards-incompatible changes detected' /tmp/bc-check.log | grep -oE '^[0-9]+' || true)
           if [ "$status" -ne 0 ] && [ "$unread" -gt 0 ] && { [ -z "$total" ] || [ "$total" -eq "$unread" ]; }; then
             names=$(grep -oE '"[^"]+" could not be found in the located source' /tmp/bc-check.log | cut -d'"' -f2 | sort -u | paste -sd' ' -)
-            echo "::warning::The API could not be compared in full: no package autoloads $names. Add the package that declares it to require-dev, or check by hand the public API that uses it."
+            echo "::warning::The API could not be compared in full: no package autoloads $names. List the package that declares it in suggest and require-dev, or in extra.pollora-qa.api-check-require, or check by hand the public API that uses it."
             exit 0
           fi
           exit "$status"
