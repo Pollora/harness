@@ -73,39 +73,34 @@ it('adds the framework rules to the semgrep scan of the framework profile', func
         ->and($step->rules)->toContain('ARCH-05');
 });
 
-it('scans SEC-02, SEC-06 and SEC-07 in the blocking Semgrep gate, with no gate of their own', function (): void {
+it('scans SEC-02, SEC-06, SEC-07 and SEC-10 to SEC-13 in the blocking Semgrep gate, with no gate of their own', function (): void {
     covPathWith(['semgrep']);
     $cwd = harnessTempDir();
     mkdir($cwd.'/src');
 
     $step = covStep('Security patterns', $cwd);
 
-    expect($step->rules)->toBe(['SEC-01', 'SEC-02', 'SEC-03', 'SEC-04', 'SEC-05', 'SEC-06', 'SEC-07', 'CONV-10'])
+    expect($step->rules)->toBe(['SEC-01', 'SEC-02', 'SEC-03', 'SEC-04', 'SEC-05', 'SEC-06', 'SEC-07', 'SEC-10', 'SEC-11', 'SEC-12', 'SEC-13', 'CONV-10'])
         ->and(implode(' ', $step->action))->toContain('semgrep/common.yml')->not->toContain('observed')
-        ->and(Plan::OBSERVED_BY_DEFAULT)->not->toContain('Security patterns');
+        ->and(Plan::OBSERVED_BY_DEFAULT)->not->toContain('Security patterns')
+        ->and(file_exists(dirname(__DIR__, 2).'/presets/semgrep/observed.yml'))->toBeFalse();
 });
 
-it('scans SEC-10 to SEC-13 with the observed Semgrep rules, in a gate that never blocks', function (): void {
-    $bin = covPathWith(['semgrep']);
+it('names in the Semgrep gate every rule the blocking preset can report, and every one is enforced', function (): void {
+    covPathWith(['semgrep']);
     $cwd = harnessTempDir();
     mkdir($cwd.'/src');
 
-    $step = covStep(Plan::SEMGREP_OBSERVED, $cwd);
+    preg_match_all('/^\s+rule: ([A-Z]+-\d+)$/m', (string) file_get_contents(dirname(__DIR__, 2).'/presets/semgrep/common.yml'), $matches);
+    $step = covStep('Security patterns', $cwd);
+    $catalogue = require dirname(__DIR__, 2).'/resources/rules.php';
 
-    expect($step->action[0])->toBe($bin.'/semgrep')
-        ->and(implode(' ', $step->action))->toContain('semgrep/observed.yml')->not->toContain('common.yml')
-        ->and($step->rules)->toBe(['SEC-10', 'SEC-11', 'SEC-12', 'SEC-13'])
-        ->and(Plan::OBSERVED_BY_DEFAULT)->toContain(Plan::SEMGREP_OBSERVED);
-});
+    expect($matches[1])->not->toBe([])
+        ->and(array_diff(array_unique($matches[1]), $step->rules))->toBe([]);
 
-it('skips the observed Semgrep gate without a source directory, and flags a missing semgrep', function (): void {
-    covPathWith(['semgrep']);
-
-    expect(covStep(Plan::SEMGREP_OBSERVED, harnessTempDir())->skipReason)->toBe('no source directory to scan');
-
-    covPathWith([]);
-
-    expect(covStep(Plan::SEMGREP_OBSERVED, harnessTempDir())->install)->toBe('pipx install semgrep');
+    foreach (array_unique($matches[1]) as $rule) {
+        expect($catalogue[$rule]['status'])->toBe('enforced');
+    }
 });
 
 it('skips the semgrep scan where there is no source directory, and flags a missing semgrep', function (): void {
