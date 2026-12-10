@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Tests that each gate fails when it must, run the way `pollora-qa check` runs it** (`tests/Unit/GatesFailTest.php`). For QA-01 (a coverage floor and, with pcov, a real Pest mutation run leaving a mutant alive below the `msi` floor), QA-04, ARCH-01, ARCH-02, ARCH-07, PERF-01 and SEC-09, a project written at run time breaks the rule; the test runs the step `Plan` builds through the `Runner`, or `bin/pollora-qa` in a process of its own, and asserts that the step fails, that the run blocks in `enforce` mode and that the output names the rule. No tool command line is retyped in the tests.
+
 ### Tests
 
 - **The security gates are proven to fail, in CI.** A new test runs the real "Security patterns" step (`--error`, the profile's rule files) on the Semgrep fixtures and requires a failed step naming SEC-01, 02, 03, 06, 07, 10, 11, 12 and 13; the Semgrep tests now fail instead of skipping when Semgrep is missing in CI. A new `gates-fail` job runs the QA-05 and SEC-08 steps of `php-package.yml`, read from the workflow and run with its shell, on throwaway repositories that break them, and fails unless each step exits non-zero with its finding.
