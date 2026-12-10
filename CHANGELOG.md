@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **ARCH-01 sees Illuminate when Laravel comes as split packages.** The rule named `Illuminate` alone, and Pest finds the classes of a namespace through the PSR-4 prefixes Composer registered: only laravel/framework maps `Illuminate\` itself. With illuminate/support (`Illuminate\Support\`) or another split package, a Domain class importing `Illuminate\Support\Str` passed ARCH-01. The rule now also names each Illuminate namespace an installed package maps. **A repository whose Domain imports a split Illuminate package turns red.**
 - **The secret scan (SEC-08) reads the history of the change, not every branch.** gitleaks read `git log --all`, so a finding on a branch nobody had merged (a fake token in a test, for one) failed every pull request of the repository. It now reads the history of `HEAD`, the merge of the change into its base on a pull request: whatever would land is still read in full, from the first commit, and the branch with the finding is reported by its own pull request. Checked with gitleaks 8.30.1: a key on an unmerged branch made the former scan fail and the new one pass, and the same key once merged makes the new scan fail.
 
 ## [0.1.48] - 2026-12-10
