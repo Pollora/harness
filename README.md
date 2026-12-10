@@ -400,7 +400,7 @@ permissions: {}
 
 jobs:
   harness:
-    uses: Pollora/harness/.github/workflows/template.yml@v0.1.47
+    uses: Pollora/harness/.github/workflows/template.yml@v0.1.48
     with:
       mode: enforce # observe reports and never blocks
       observed: '' # gates reported but never blocking: secrets, style, security, audit, ratchet
@@ -459,7 +459,7 @@ Pollora packages test against Brain Monkey, which doubles WordPress. That is fas
 ```yaml
 jobs:
   harness:
-    uses: Pollora/harness/.github/workflows/php-package.yml@v0.1.47
+    uses: Pollora/harness/.github/workflows/php-package.yml@v0.1.48
     with:
       wordpress-integration: tests/Integration # the suite; empty (default) = off
       wordpress-version: latest # latest (default), nightly, 6.9, 6.9.1
@@ -624,7 +624,7 @@ In a repository that declares neither, the step is `skipped` with its reason (ne
 
 ## Request-data Semgrep rules (SEC-10 to SEC-13)
 
-`presets/semgrep/common.yml` holds four rules that follow what a request sends to a dangerous call. They run in the *Security patterns* step of `pollora-qa check` (and in the `security` job of `template.yml`) and block in `enforce` mode, like SEC-01 to SEC-07. They were `observed` in a gate of their own from 0.1.35 to 0.1.47 and are `enforced` from the release that follows 0.1.47 (see the measure below). The rules are taint rules: they follow a value inside one function (an assignment, a concatenation, a `wp_unslash()` or `sanitize_text_field()` in between), not across functions or files.
+`presets/semgrep/common.yml` holds four rules that follow what a request sends to a dangerous call. They run in the *Security patterns* step of `pollora-qa check` (and in the `security` job of `template.yml`) and block in `enforce` mode, like SEC-01 to SEC-07. They were `observed` in a gate of their own from 0.1.35 to 0.1.47 and are `enforced` from 0.1.48 (see the measure below). The rules are taint rules: they follow a value inside one function (an assignment, a concatenation, a `wp_unslash()` or `sanitize_text_field()` in between), not across functions or files.
 
 A **source** is what the visitor controls: `$_GET`, `$_POST`, `$_REQUEST`, `$_COOKIE`, `$_SERVER['HTTP_*']`, `REQUEST_URI`, `QUERY_STRING`, `PHP_SELF` and `PATH_INFO`, `filter_input()`, and (SEC-10 to SEC-12) a Laravel request: `$request->input()`, `query()`, `get()`, `post()`, `all()`, `header()`, `cookie()`, the `request()` helper and the `Request` facade. A comparison, a boolean or a number is not tainted (`$_GET['tab'] === 'a'`, `isset()`, `(int)`).
 
