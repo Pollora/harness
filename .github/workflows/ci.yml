@@ -145,10 +145,15 @@ jobs:
           php-version: '8.4'
           coverage: none
 
-      - name: QA-05 fails on a signature that breaks backward compatibility
+      - name: QA-05 fails on a signature that breaks backward compatibility, in a class outside PSR-4 too
         env:
           COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
         run: bash tests/ci/gates-fail.sh qa-05
+
+      - name: QA-05 warns, and passes, on what the tool cannot check
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+        run: bash tests/ci/gates-fail.sh qa-05-limits
 
       - name: SEC-08 fails on a committed secret
         run: bash tests/ci/gates-fail.sh sec-08
