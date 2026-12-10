@@ -6,6 +6,8 @@
 
 - **The security gates are proven to fail, in CI.** A new test runs the real "Security patterns" step (`--error`, the profile's rule files) on the Semgrep fixtures and requires a failed step naming SEC-01, 02, 03, 06, 07, 10, 11, 12 and 13; the Semgrep tests now fail instead of skipping when Semgrep is missing in CI. A new `gates-fail` job runs the QA-05 and SEC-08 steps of `php-package.yml`, read from the workflow and run with its shell, on throwaway repositories that break them, and fails unless each step exits non-zero with its finding.
 
+## [0.1.49] - 2026-12-10
+
 ### Fixed
 
 - **The secret scan (SEC-08) reads the history of the change, not every branch.** gitleaks read `git log --all`, so a finding on a branch nobody had merged (a fake token in a test, for one) failed every pull request of the repository. It now reads the history of `HEAD`, the merge of the change into its base on a pull request: whatever would land is still read in full, from the first commit, and the branch with the finding is reported by its own pull request. Checked with gitleaks 8.30.1: a key on an unmerged branch made the former scan fail and the new one pass, and the same key once merged makes the new scan fail.
