@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Pollora\Harness\Pest;
 
 use Closure;
-use Composer\Autoload\ClassLoader;
 use Pollora\Harness\Architecture\AttributeClasses;
 use Pollora\Harness\Architecture\ClassExemptions;
 use Pollora\Harness\Architecture\FacadeClasses;
 use Pollora\Harness\Architecture\FinalClasses;
 use Pollora\Harness\Architecture\ForeignNamespaces;
+use Pollora\Harness\Architecture\IlluminateReferences;
 use Pollora\Harness\Architecture\Layers;
 use Pollora\Harness\Architecture\RawRegistrationArrays;
 use Pollora\Harness\Architecture\StrictTypes;
@@ -119,14 +119,27 @@ final readonly class Architecture
         }
 
         $outer = [...$this->layers->of('infrastructure'), ...$this->layers->of('ui')];
-        $laravel = self::laravelNamespaces();
+        $layers = $this->layers;
+        $root = $this->root;
 
         foreach ($this->layers->of('domain') as $domain) {
-            $this->rule('ARCH-01', "ARCH-01 {$domain} stays independent of Laravel and of the outer layers", static function (string|array $target) use ($domain, $outer, $laravel): void {
-                arch("ARCH-01 {$domain} stays independent of Laravel and of the outer layers")
-                    ->expect($target)
-                    ->not->toUse([...$laravel, ...$outer]);
+            // Read from the files, not with toUse(): Pest would read every class of the Illuminate namespaces under vendor/ (see IlluminateReferences)
+            $this->rule('ARCH-01', "ARCH-01 {$domain} stays independent of Laravel", static function (string|array $target) use ($domain, $layers, $root): void {
+                test("ARCH-01 {$domain} stays independent of Laravel", function () use ($domain, $target, $layers, $root): void {
+                    $classes = is_array($target) ? $target : array_values(array_filter(array_keys($layers->files), static fn (string $class): bool => str_starts_with($class, $domain.'\\')));
+                    $problems = IlluminateReferences::problems($layers, $domain, $classes, $root);
+
+                    expect($problems)->toBeEmpty("ARCH-01\n".implode("\n", $problems));
+                })->group('arch');
             }, $domain);
+
+            if ($outer !== []) {
+                $this->rule('ARCH-01', "ARCH-01 {$domain} stays independent of the outer layers", static function (string|array $target) use ($domain, $outer): void {
+                    arch("ARCH-01 {$domain} stays independent of the outer layers")
+                        ->expect($target)
+                        ->not->toUse($outer);
+                }, $domain);
+            }
 
             $this->rule('CONV-07', "CONV-07 {$domain} receives its dependencies instead of resolving them", static function (string|array $target) use ($domain): void {
                 arch("CONV-07 {$domain} receives its dependencies instead of resolving them")
@@ -351,29 +364,5 @@ final readonly class Architecture
         }
 
         return false;
-    }
-
-    /**
-     * `Illuminate` and every Illuminate namespace an installed package maps (`Illuminate\Support` for illuminate/support).
-     *
-     * Pest resolves a namespace given to toUse() through the PSR-4 prefixes of Composer, and finds nothing under
-     * `Illuminate` alone unless laravel/framework maps `Illuminate\` itself: with the split illuminate/* packages, a
-     * Domain class that imported Illuminate\Support\Str passed ARCH-01. Naming each mapped namespace closes that.
-     *
-     * @return list<string>
-     */
-    private static function laravelNamespaces(): array
-    {
-        $namespaces = ['Illuminate'];
-
-        foreach (ClassLoader::getRegisteredLoaders() as $loader) {
-            foreach (array_keys($loader->getPrefixesPsr4()) as $prefix) {
-                if (str_starts_with($prefix, 'Illuminate\\')) {
-                    $namespaces[] = rtrim($prefix, '\\');
-                }
-            }
-        }
-
-        return array_values(array_unique($namespaces));
     }
 }

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **ARCH-01 no longer crashes on a split illuminate/database (regression in 0.1.50 and 0.1.51).** Since 0.1.50 the rule handed every Illuminate namespace an installed package maps to Pest's `toUse()`, and Pest builds that side by reading every class of the namespace under `vendor/`. `Illuminate\Database\Eloquent\BroadcastableModelEventOccurred` uses a trait of illuminate/broadcasting, which a package requiring illuminate/database alone does not install: PHP stopped with `Trait "Illuminate\Broadcasting\InteractsWithSockets" not found` before ARCH-01 had a verdict, and the whole test run failed (`pollora/block-bindings`, `pollora/meta`). The Laravel half of ARCH-01 now reads the names the Domain code writes (imports, groups, `use function`, traits, fully qualified names), from its tokens: it loads nothing from `vendor/`, and sees Illuminate however Laravel is installed, or when it is not installed. It is a test of its own, `ARCH-01 <Domain> stays independent of Laravel`, which names the file and line of each reference; the outer layers stay a Pest `toUse()` test, `ARCH-01 <Domain> stays independent of the outer layers`.
+
+### Tests
+
+- `tests/Unit/ArchitectureVendorIlluminateTest.php` runs ARCH-01 on a project where an installed `Illuminate\Database` class uses a trait nothing installs: with a clean Domain it passes (it stopped on the missing trait); with a Domain importing one Illuminate class and calling another, fully qualified and not installed, it fails naming both with their lines. The scanner is tested on imports, groups, functions, traits, closures, comments, strings and braced namespaces.
+
 ## [0.1.51] - 2026-12-10
 
 ### Fixed
