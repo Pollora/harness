@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Tests
+
+- The "Public surface of Pollora/framework" job ignores two `laravel/framework` advisories that Packagist stores with an over-broad range (PKSA-4hy6-m98j-dz9f and PKSA-8qx3-n5y5-vvnd, composer/packagist#2042): as stored, they cover every Laravel release, and Composer refused to install any. Temporary, in that job only; the workflows the harness ships are unchanged.
+
 ### Fixed
 
 - **QA-05 is fast again (regression in 0.1.51).** 0.1.51 read the whole of the PSR-4 and PSR-0 directories as a class map, so that a class declared in another class's file is found. But the tool looks up every name it meets, those of the dependencies and of PHP too, in the project first, and BetterReflection reads a class map directory file by file on each lookup: the comparison step of `pollora/framework` went from about 20 seconds to over 8 minutes (11 minutes for the job, limited to 15). The PSR-4 and PSR-0 mappings now stay; only the files whose classes they do not find (a file declaring more than one class, interface, trait or enum, or one whose class no mapping resolves to that file, found from the tokens of each revision) move to a class map, `harness-api-classmap/`, outside those directories, in the commits made for the check only. Each class is still listed, and compared, once; annotations name such a file where the repository has it. A repository without such a file is read as before 0.1.51.
