@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Tests
+
+- The "Public surface of Pollora/framework" job no longer ignores the two `laravel/framework` advisories added in 0.1.52: Packagist now stores their ranges as GitHub publishes them (composer/packagist#2042).
+
 ## [0.1.52] - 2026-12-10
 
 ### Fixed
