@@ -266,3 +266,31 @@ it('plans the fast gates for a list of changed files', function (): void {
     expect($analysis->action)->toContain('src/A.php', 'src/B.php')
         ->and($steps[0]->action)->toContain('--dirty');
 });
+
+/**
+ * The Ratchet step of a full run with --mutation, executed without its Mutation testing step: the score stays
+ * unmeasured, as when the mutation run produces none (no coverage driver, failing tests).
+ */
+function covRatchetAfterMutation(array $config, bool $mutation = true): StepResult
+{
+    $steps = (new Plan(HarnessConfig::fromArray($config), harnessTempDir()))->full(mutation: $mutation);
+
+    return covExecute(array_values(array_filter($steps, static fn (Step $step): bool => $step->name === 'Ratchet'))[0]);
+}
+
+it('fails the ratchet when an msi floor is recorded and the whole mutation run produced no score', function (): void {
+    $failed = covRatchetAfterMutation(['profile' => 'core', 'ratchet' => ['msi' => 72.5]]);
+
+    expect($failed->isFailed())->toBeTrue()
+        ->and($failed->detail)->toContain('QA-01 mutation: an msi floor of 72.5 is recorded but the run produced no score (pcov missing? tests failing?)');
+});
+
+it('keeps the ratchet green on a missing score when no msi floor is recorded, no mutation ran, or the run was limited to a change', function (array $config, bool $mutation): void {
+    $result = covRatchetAfterMutation($config, $mutation);
+
+    expect($result->isFailed())->toBeFalse()->and($result->detail)->not->toContain('QA-01 mutation');
+})->with([
+    'no floor' => [['profile' => 'core'], true],
+    'no --mutation' => [['profile' => 'core', 'ratchet' => ['msi' => 72.5]], false],
+    'changed files only' => [['profile' => 'core', 'ratchet' => ['msi' => 72.5], 'mutation' => ['scope' => 'changed']], true],
+]);

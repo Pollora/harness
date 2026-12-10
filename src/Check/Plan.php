@@ -131,7 +131,7 @@ final readonly class Plan
                 $this->config->mutation->limited() => $this->mutationOfChangedFiles($mutationBase),
                 default => $this->mutation($score),
             }] : []),
-            $this->ratchet($coverage, $infection, $score, $mutation && $this->config->mutation->limited()),
+            $this->ratchet($coverage, $infection, $score, $mutation && $this->config->mutation->limited(), $mutation && ! $this->config->mutation->limited()),
         ];
     }
 
@@ -589,13 +589,14 @@ final readonly class Plan
 
     /**
      * @param  bool  $mutationLimited  The mutation run covered some files only, so `msi` is not measured on purpose
+     * @param  bool  $mutationWhole  The whole repository was mutated: a recorded `msi` floor must then get a score, or the step fails
      */
-    private function ratchet(?string $coverage, ?string $infection, ?MutationScore $mutation = null, bool $mutationLimited = false): Step
+    private function ratchet(?string $coverage, ?string $infection, ?MutationScore $mutation = null, bool $mutationLimited = false, bool $mutationWhole = false): Step
     {
         $config = $this->config;
         $cwd = $this->cwd;
 
-        return new Step('Ratchet', ['QA-01'], static function () use ($config, $cwd, $coverage, $infection, $mutation, $mutationLimited): StepResult {
+        return new Step('Ratchet', ['QA-01'], static function () use ($config, $cwd, $coverage, $infection, $mutation, $mutationLimited, $mutationWhole): StepResult {
             $collector = new Collector($cwd);
             $measured = $mutation?->value;
             $types = TypeCoverage::measure($cwd);
@@ -603,6 +604,11 @@ final readonly class Plan
             $rows = $config->ratchet->compare($collector->collect($coverage, $infection, $overrides, Collector::exemptedRules($config), Collector::exemptedClasses($config, $cwd)));
             $source = $coverage === null ? $collector->findClover() : null;
             $regressions = array_filter($rows, static fn (array $row): bool => $row['verdict'] === 'regressed');
+            // The Mutation testing step is observed by default, so a run that yields no score (no coverage driver,
+            // failing tests) would otherwise leave a recorded floor unchecked and the check green.
+            $unscored = $mutationWhole
+                ? array_values(array_filter($rows, static fn (array $row): bool => $row['metric'] === 'msi' && MissingReports::isMissing($row)))
+                : [];
             $lines = array_map(static fn (array $row): string => sprintf(
                 '  %-30s recorded %-8s measured %-8s %s',
                 $row['label'],
@@ -618,6 +624,12 @@ final readonly class Plan
             $notes = MissingReports::notes($rows, $mutationLimited);
 
             array_push($lines, ...$types->lines(), ...$notes);
+
+            if ($unscored !== []) {
+                array_unshift($lines, sprintf('QA-01 mutation: an msi floor of %s is recorded but the run produced no score (pcov missing? tests failing?)', $unscored[0]['recorded']));
+
+                return StepResult::failed(implode("\n", $lines));
+            }
 
             return $regressions === []
                 ? StepResult::passed(implode("\n", $lines))
