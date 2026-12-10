@@ -252,6 +252,10 @@ jobs:
           COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
         run: |
           composer config repositories.harness '{"type": "path", "url": "../harness", "options": {"symlink": false, "versions": {"pollora/harness": "1.0.0"}}}'
+          # Temporary: Packagist stores these two laravel/framework advisories with their AND ranges split into OR
+          # (e.g. GHSA-5wcm-3v2w-8362 ">=12.45.0,<12.68.0 || >=13.0.0,<13.27.0" became ">=12.45.0|<13.27.0"), so every
+          # Laravel release counts as affected and none can be installed. Remove once composer/packagist#2042 is fixed.
+          composer config --json policy.advisories.ignore-id '["PKSA-4hy6-m98j-dz9f", "PKSA-8qx3-n5y5-vvnd"]'
           composer require --dev pollora/harness:1.0.0 --with-all-dependencies --no-interaction --no-progress
 
       - name: Read the surface

@@ -10,6 +10,7 @@
 
 ### Tests
 
+- The "Public surface of Pollora/framework" job ignores two `laravel/framework` advisories that Packagist stores with an over-broad range (PKSA-4hy6-m98j-dz9f and PKSA-8qx3-n5y5-vvnd, composer/packagist#2042): as stored, they cover every Laravel release, and Composer refused to install any. Temporary, in that job only; the workflows the harness ships are unchanged.
 - `tests/Unit/ContractJobTest.php`: on both sides, only the files PSR-4 and PSR-0 do not find move to the class map (a second class in the file, a class in a file of another name or namespace, PSR-0 included), each side read from its own revision; a file naming `Foo::class`, an anonymous class, an enum, an interface, a trait or only functions stays; a repository with none keeps its autoloading as it is; a change in a moved file is annotated with its own path. The test that required every PSR-4 directory in the class map is replaced: that was the cause of the slowdown.
 - `tests/Unit/ArchitectureVendorIlluminateTest.php` runs ARCH-01 on a project where an installed `Illuminate\Database` class uses a trait nothing installs: with a clean Domain it passes (it stopped on the missing trait); with a Domain importing one Illuminate class and calling another, fully qualified and not installed, it fails naming both with their lines. The scanner is tested on imports, groups, functions, traits, closures, comments, strings and braced namespaces.
 
