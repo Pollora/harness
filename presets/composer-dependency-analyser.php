@@ -18,12 +18,20 @@ use ShipMonk\ComposerDependencyAnalyser\Config\ErrorType;
  *    defines at run time) and the libraries the test runner brings.
  * A repository that needs more than this writes its own composer-dependency-analyser.php,
  * which then replaces this one.
+ *
+ * The analyser rejects an ignored path that does not exist, so the tests directory is
+ * only ignored where the repository has one.
  */
 $root = getcwd() ?: '.';
 
-return (new Configuration)
+$configuration = (new Configuration)
     ->disableReportingUnmatchedIgnores()
     ->ignoreUnknownClassesRegex('~^(WP_|Walker_|Requests_|wpdb$)~')
     ->ignoreUnknownFunctionsRegex('~.*~')
-    ->ignoreErrorsOnExtensions(['ext-ctype', 'ext-filter', 'ext-json', 'ext-mbstring'], [ErrorType::SHADOW_DEPENDENCY])
-    ->ignoreErrorsOnPath($root.'/tests', [ErrorType::UNKNOWN_CLASS, ErrorType::UNKNOWN_FUNCTION, ErrorType::SHADOW_DEPENDENCY]);
+    ->ignoreErrorsOnExtensions(['ext-ctype', 'ext-filter', 'ext-json', 'ext-mbstring'], [ErrorType::SHADOW_DEPENDENCY]);
+
+if (is_dir($root.'/tests')) {
+    $configuration->ignoreErrorsOnPath($root.'/tests', [ErrorType::UNKNOWN_CLASS, ErrorType::UNKNOWN_FUNCTION, ErrorType::SHADOW_DEPENDENCY]);
+}
+
+return $configuration;
