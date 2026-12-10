@@ -15,6 +15,10 @@ it('reports exactly the annotated lines', function (): void {
     $semgrep = Paths::which('semgrep');
 
     if ($semgrep === null) {
+        if (getenv('CI') !== false && getenv('CI') !== '') {
+            $this->fail('semgrep is not installed: in CI these rules must be proven, never skipped');
+        }
+
         $this->markTestSkipped('semgrep is not installed (pipx install semgrep)');
     }
 
