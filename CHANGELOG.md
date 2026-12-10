@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.50] - 2026-12-10
+
 ### Added
 
 - **Tests that each gate fails when it must, run the way `pollora-qa check` runs it** (`tests/Unit/GatesFailTest.php`). For QA-01 (a coverage floor and, with pcov, a real Pest mutation run leaving a mutant alive below the `msi` floor), QA-04, ARCH-01, ARCH-02, ARCH-07, PERF-01 and SEC-09, a project written at run time breaks the rule; the test runs the step `Plan` builds through the `Runner`, or `bin/pollora-qa` in a process of its own, and asserts that the step fails, that the run blocks in `enforce` mode and that the output names the rule. No tool command line is retyped in the tests.
