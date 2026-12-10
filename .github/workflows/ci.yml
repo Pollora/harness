@@ -129,6 +129,30 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  gates-fail:
+    name: Workflow gates fail when they must (QA-05, SEC-08)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: QA-05 fails on a signature that breaks backward compatibility
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+        run: bash tests/ci/gates-fail.sh qa-05
+
+      - name: SEC-08 fails on a committed secret
+        run: bash tests/ci/gates-fail.sh sec-08
+
   apply-to-hook:
     name: Applied to Pollora/hook (observe mode)
     runs-on: ubuntu-latest
