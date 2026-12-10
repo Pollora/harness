@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **A recorded `msi` floor now fails the check when the whole mutation run produces no score.** Until now, a `check --mutation` whose run printed no score (no coverage driver such as pcov, failing tests, a suite Pest creates no mutation in) left the *Ratchet* step at `no report`, and the *Mutation testing* step is observed by default: the check stayed green although `.harness.json` records `ratchet.msi`. The *Ratchet* step now fails with `QA-01 mutation: an msi floor of N is recorded but the run produced no score (pcov missing? tests failing?)`. Unchanged: a repository without `ratchet.msi`, a check without `--mutation`, and a run limited to the files of a change (`mutation.scope`, or a pull request with `mutation-on-pull-request: changed`), where `msi` is not measured on purpose. In CI the *Quality gates* job of `php-package.yml`, the one that mutates, already installs pcov.
+
 ### Tests
 
+- `tests/Unit/PlanStepsTest.php`: the *Ratchet* step of a full run with `--mutation` and no score fails when `ratchet.msi` is recorded, and stays green without a floor, without `--mutation`, or with a run limited to the changed files.
 - The "Public surface of Pollora/framework" job no longer ignores the two `laravel/framework` advisories added in 0.1.52: Packagist now stores their ranges as GitHub publishes them (composer/packagist#2042).
 
 ## [0.1.52] - 2026-12-10
