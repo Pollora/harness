@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.48] - 2026-12-10
+
 ### Changed
 
 - **SEC-10 to SEC-13 are `enforced`: a request value reaching a redirect, an outgoing HTTP call, a filesystem path or an echo without escaping now blocks in `enforce` mode, for every repository that raises the harness to the next release.** Measured over the 48 checkouts of the ecosystem (45 of them with source files; `main`, `develop` for the framework, 2026-12-09, Semgrep 1.187.0): 0 report in the directories the gate reads (2,931 files, 42 repositories) and 0 report in the whole tree without `vendor`, `node_modules` and `tests` (3,113 files, 44 repositories); the 20 files of the three theme templates that Semgrep cannot parse (`%placeholder%`) were scanned again with each marker replaced by an identifier (223 files): 0 report, 0 parse error. The cross-function flows a taint rule cannot see were read by hand in the repositories that read the request most (`portcullis`, `mcp-connector`, `headless`, `media`): each value is validated, compared with an allow-list or refused before it reaches the call. The four rules move from `presets/semgrep/observed.yml` to `presets/semgrep/common.yml` and the file is removed; the *Security patterns (observed)* gate is gone (the report has one step less: 13, and the `jq length` of `ci.yml` follows), and *Security patterns* now lists SEC-10 to SEC-13, in `pollora-qa check` and in the `security` job of `template.yml` (whose job name is unchanged, so that no required check is renamed). The catalogue counts 39 enforced, 4 observed and 1 planned rules. `promote-report` no longer lists SEC-10 to SEC-13 (they were its four `no probe` rows). A deliberate exception stays a `// nosemgrep -- reason` on the line.
