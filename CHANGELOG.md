@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.53] - 2026-12-10
+
 ### Changed
 
 - **A recorded `msi` floor now fails the check when the whole mutation run produces no score.** Until now, a `check --mutation` whose run printed no score (no coverage driver such as pcov, failing tests, a suite Pest creates no mutation in) left the *Ratchet* step at `no report`, and the *Mutation testing* step is observed by default: the check stayed green although `.harness.json` records `ratchet.msi`. The *Ratchet* step now fails with `QA-01 mutation: an msi floor of N is recorded but the run produced no score (pcov missing? tests failing?)`. Unchanged: a repository without `ratchet.msi`, a check without `--mutation`, and a run limited to the files of a change (`mutation.scope`, or a pull request with `mutation-on-pull-request: changed`), where `msi` is not measured on purpose. In CI the *Quality gates* job of `php-package.yml`, the one that mutates, already installs pcov.
