@@ -630,24 +630,99 @@ jobs:
             echo '{"name": "harness/wordpress-classes", "version": "1.0.0", "autoload": {"classmap": ["wordpress-stubs.php"]}}' > "$wordpress/composer.json"
           fi
           head_manifest=$(git show HEAD:composer.json)
-          # A commit that only this check sees. The PSR-4 and PSR-0 directories become a class map: the tool lists the classes of those directories by reading every file, then looks each one up by its name, which PSR-4 resolves to one file only, so a class declared in another class's file stopped the tool. Moved, not added, or each class would be compared twice. Not when a namespace maps the root of the repository, which holds vendor/ there. An optional class a public API relies on comes from a package the project suggests and requires for development, or, where its tests must not install it, one named in extra.pollora-qa.api-check-require. Those are required there, in the older release too. Not every development dependency: the tool stops on some (laravel/pint maps a directory its archive does not have). The others stay declared, since they weigh on the resolution (orchestra/testbench brings laravel/framework, which then stands for the illuminate/* packages)
+          # The files of the PSR-4 and PSR-0 directories of a revision whose classes PSR-4 or PSR-0 does not find, one "<blob> <path>" per line: a file that declares more than one class, interface, trait or enum, or one that no mapping resolves to that file. The tool lists the classes of those directories by reading every file, then looks each one up by its name, which PSR-4 resolves to one file only, so a class declared in another class's file stopped the tool. Read from the revision, not the working tree: the older release has its own files. Nothing when a namespace maps the root of the repository, which holds vendor/ there
+          outside_psr=$(cat <<'PHP'
+          <?php
+          [, $revision, $manifest] = $argv;
+          $autoload = json_decode($manifest, true)['autoload'] ?? null;
+          $mappings = [];
+          foreach (['psr-4', 'psr-0'] as $kind) {
+              foreach (is_array($autoload) && is_array($autoload[$kind] ?? null) ? $autoload[$kind] : [] as $prefix => $directories) {
+                  foreach ((array) $directories as $directory) {
+                      $directory = (string) preg_replace('#^(\./)+#', '', rtrim((string) $directory, '/'));
+                      if ($directory === '' || $directory === '.') {
+                          exit(0);
+                      }
+                      $mappings[] = [$kind, (string) $prefix, $directory];
+                  }
+              }
+          }
+          if ($mappings === []) {
+              exit(0);
+          }
+          exec('git ls-tree -r -z '.escapeshellarg($revision).' -- '.implode(' ', array_map(static fn (array $mapping): string => escapeshellarg($mapping[2]), $mappings)), $lines, $status);
+          $status === 0 || exit($status);
+          $blobs = [];
+          foreach (array_filter(explode("\0", implode("\n", $lines))) as $entry) {
+              [$meta, $path] = explode("\t", $entry, 2);
+              [, $type, $blob] = explode(' ', $meta);
+              if ($type === 'blob' && str_ends_with($path, '.php')) {
+                  $blobs[$path] = $blob;
+              }
+          }
+          // Where the mappings look for a class: PSR-4 strips the prefix, PSR-0 keeps it and reads "_" in the class name as a directory
+          $resolves = static function (string $class, string $path) use ($mappings): bool {
+              foreach ($mappings as [$kind, $prefix, $directory]) {
+                  if (! str_starts_with($class, $prefix)) {
+                      continue;
+                  }
+                  if ($kind === 'psr-4') {
+                      $relative = str_replace('\\', '/', substr($class, strlen($prefix)));
+                  } else {
+                      $separator = strrpos($class, '\\');
+                      $namespace = $separator === false ? '' : substr($class, 0, $separator + 1);
+                      $relative = str_replace('\\', '/', $namespace).str_replace('_', '/', substr($class, strlen($namespace)));
+                  }
+                  if ($directory.'/'.$relative.'.php' === $path) {
+                      return true;
+                  }
+              }
+              return false;
+          };
+          $reader = proc_open(['git', 'cat-file', '--batch'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+          foreach ($blobs as $path => $blob) {
+              fwrite($pipes[0], $blob."\n");
+              fflush($pipes[0]);
+              $size = (int) explode(' ', trim((string) fgets($pipes[1])))[2];
+              $code = $size > 0 ? (string) stream_get_contents($pipes[1], $size) : '';
+              fgets($pipes[1]);
+              // The class-likes the file declares: a keyword followed by a name, so neither Foo::class nor an anonymous class
+              $tokens = array_values(array_filter(PhpToken::tokenize($code), static fn (PhpToken $token): bool => ! $token->is([T_WHITESPACE, T_COMMENT, T_DOC_COMMENT])));
+              $namespace = '';
+              $classes = [];
+              foreach ($tokens as $i => $token) {
+                  $next = $tokens[$i + 1] ?? null;
+                  if ($token->is(T_NAMESPACE) && $next !== null) {
+                      $namespace = $next->is([T_STRING, T_NAME_QUALIFIED]) ? $next->text.'\\' : ($next->text === '{' ? '' : $namespace);
+                  } elseif ($token->is([T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM]) && $next !== null && $next->is(T_STRING) && ! ($tokens[$i - 1] ?? null)?->is(T_DOUBLE_COLON)) {
+                      $classes[] = $namespace.$next->text;
+                  }
+              }
+              if (count($classes) > 1 || (count($classes) === 1 && ! $resolves($classes[0], $path))) {
+                  echo $blob, ' ', $path, "\n";
+              }
+          }
+          fclose($pipes[0]);
+          fclose($pipes[1]);
+          exit(proc_close($reader));
+          PHP
+          )
+          # A commit that only this check sees. The files whose classes PSR-4 and PSR-0 do not find move to a class map, outside the PSR-4 and PSR-0 directories: moved, not added, or each class would be listed, and compared, twice. Only those: the tool looks up every name it meets, those of the dependencies too, in the project first, and a class map directory is read file by file on each lookup, so the whole of the PSR-4 directories as a class map took the framework's comparison from 20 seconds to over 8 minutes. An optional class a public API relies on comes from a package the project suggests and requires for development, or, where its tests must not install it, one named in extra.pollora-qa.api-check-require. Those are required there, in the older release too. Not every development dependency: the tool stops on some (laravel/pint maps a directory its archive does not have). The others stay declared, since they weigh on the resolution (orchestra/testbench brings laravel/framework, which then stands for the illuminate/* packages)
           prepare() {
-            local index manifest blob tree commit
-            manifest=$(git show "$1:composer.json" | jq --argjson head "$head_manifest" --arg wordpress "$wordpress" '
+            local index manifest blob tree commit outside path
+            outside=$(php -- "$1" "$(git show "$1:composer.json")" <<< "$outside_psr")
+            if [ -n "$outside" ]; then
+              echo "Read as a class map in $1, the files whose classes PSR-4 and PSR-0 do not find:"
+              cut -d' ' -f2- <<< "$outside"
+            fi
+            manifest=$(git show "$1:composer.json" | jq --argjson head "$head_manifest" --arg wordpress "$wordpress" --arg outside "$outside" '
               (.["require-dev"] // {}) as $own
               | ($head["require-dev"] // {}) as $dev
               | ([$head.suggest | objects | keys[] | select($dev[.] != null) | {key: ., value: ($own[.] // $dev[.])}] | from_entries) as $optional
               | .require = ($optional + (($head.extra | objects | .["pollora-qa"]["api-check-require"]) // {}) + (.require // {}))
               | .require as $require
               | if has("require-dev") then .["require-dev"] |= with_entries(select(.key as $name | $require | has($name) | not)) else . end
-              | if (.autoload | type) != "object" then . else
-                  .autoload |= (
-                    [(.["psr-4"], .["psr-0"]) | objects | .[] | if type == "array" then .[] else . end] as $directories
-                    | if ($directories | length) == 0 or ($directories | any(. == "" or . == "." or . == "./")) then . else
-                        .classmap = ([((.classmap // []) + $directories)[] | sub("/+$"; "")] | unique)
-                        | del(.["psr-4"], .["psr-0"])
-                      end)
-                end
+              | if $outside == "" then . else .autoload.classmap = (((.autoload.classmap // []) + ["harness-api-classmap"]) | unique) end
               | if $wordpress == "" then . else
                   {type: "path", url: $wordpress, options: {symlink: false}} as $repository
                   | .require["harness/wordpress-classes"] = "1.0.0"
@@ -657,6 +732,11 @@ jobs:
             GIT_INDEX_FILE=$index git read-tree "$1^{tree}"
             blob=$(git hash-object -w --stdin <<< "$manifest")
             GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,$blob,composer.json"
+            while read -r blob path; do
+              [ -n "$path" ] || continue
+              GIT_INDEX_FILE=$index git update-index --force-remove "$path"
+              GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,$blob,harness-api-classmap/$path"
+            done <<< "$outside"
             # A committed lock file would not hold the packages just added
             GIT_INDEX_FILE=$index git update-index --force-remove composer.lock
             tree=$(GIT_INDEX_FILE=$index git write-tree)
@@ -681,9 +761,11 @@ jobs:
             [ "$status" -ne 0 ] || status=1
             exit "$status"
           fi
-          # One annotation per change: an error for a break, a warning for a check the tool could not run
+          # One annotation per change: an error for a break, a warning for a check the tool could not run. A file moved to the class map is named where the repository has it
           jq -r 'def escape: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
             .errors[]
+            | .path |= (if type == "string" then sub("^(?<root>/?)harness-api-classmap/"; "\(.root)") else . end)
+            | .description |= gsub("/harness-api-classmap/"; "/")
             | (if .modificationType == "skipped" then "warning" else "error" end) as $level
             | "::\($level)\(if .path then " file=\(.path)\(if .line then ",line=\(.line)" else "" end)" else "" end)::\(if $level == "warning" then "Not compared, a limit of the tool and not a break: " else "" end)\(.description | escape)"' <<< "$report"
           breaks=$(jq '[.errors[] | select(.modificationType != "skipped")] | length' <<< "$report")

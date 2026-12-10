@@ -32,8 +32,8 @@ if (! function_exists('contractJobScript')) {
     /**
      * A throwaway repository, built by the given git commands.
      *
-     * `commit <message>` makes a commit, empty if nothing is staged; `manifest <json>` stages a composer.json; anything
-     * else is passed to git as is.
+     * `commit <message>` makes a commit, empty if nothing is staged; `manifest <json>` stages a composer.json; `file
+     * <path> <content>` stages a file (`rm <path>` is passed to git); anything else is passed to git as is.
      *
      * @param  list<string>  $commands
      * @param  array<string, mixed>  $manifest  The composer.json of the first commit
@@ -49,6 +49,13 @@ if (! function_exists('contractJobScript')) {
             if (str_starts_with($command, 'manifest ')) {
                 file_put_contents($dir.'/composer.json', substr($command, 9));
                 $command = 'add composer.json';
+            }
+
+            if (str_starts_with($command, 'file ')) {
+                [, $path, $content] = explode(' ', $command, 3);
+                is_dir(dirname($dir.'/'.$path)) || mkdir(dirname($dir.'/'.$path), 0o755, true);
+                file_put_contents($dir.'/'.$path, $content);
+                $command = 'add '.escapeshellarg($path);
             }
 
             $command = preg_replace('/^commit (\S+)$/', 'commit -q --allow-empty -m $1', $command);
@@ -83,7 +90,7 @@ if (! function_exists('contractJobScript')) {
         mkdir($bin.'/php-stubs/wordpress-stubs', 0o755, true);
         file_put_contents($bin.'/php-stubs/wordpress-stubs/wordpress-stubs.php', "<?php\n");
         file_put_contents($bin.'/composer', "#!/bin/bash\n[ \"\$2\" = config ] && echo '{$bin}'\nexit 0\n");
-        file_put_contents($bin.'/roave-backward-compatibility-check', "#!/bin/bash\n{\nfrom=\${1#--from=}\nto=\${2#--to=}\necho \"compared with \$(git tag --points-at \"\$from^\" --list 'v[0-9]*')\"\necho \"arguments \$*\"\necho \"from \$(git show \"\$from:composer.json\" | jq -c .)\"\necho \"to \$(git show \"\$to:composer.json\" | jq -c .)\"\necho \"columns \$COLUMNS\"\ncat <<'ERRORS'\n{$toolErrors}\nERRORS\n} >&2\ncat <<'OUTPUT'\n{$toolOutput}\nOUTPUT\nexit {$toolStatus}\n");
+        file_put_contents($bin.'/roave-backward-compatibility-check', "#!/bin/bash\n{\nfrom=\${1#--from=}\nto=\${2#--to=}\necho \"compared with \$(git tag --points-at \"\$from^\" --list 'v[0-9]*')\"\necho \"arguments \$*\"\necho \"from \$(git show \"\$from:composer.json\" | jq -c .)\"\necho \"to \$(git show \"\$to:composer.json\" | jq -c .)\"\necho \"from files \$(git ls-tree -r --name-only \"\$from\" | paste -sd' ' -)\"\necho \"to files \$(git ls-tree -r --name-only \"\$to\" | paste -sd' ' -)\"\necho \"columns \$COLUMNS\"\ncat <<'ERRORS'\n{$toolErrors}\nERRORS\n} >&2\ncat <<'OUTPUT'\n{$toolOutput}\nOUTPUT\nexit {$toolStatus}\n");
         chmod($bin.'/composer', 0o755);
         chmod($bin.'/roave-backward-compatibility-check', 0o755);
 
@@ -191,28 +198,91 @@ it('fails on a break reported beside a check the tool could not run, and warns a
 /*
  * The tool lists the classes of a PSR-4 directory by reading every file in it, then looks each one up by its name,
  * where PSR-4 knows only one file per class: a class declared in another class's file (pollora/meiliscout declared
- * QueryMonitor\Data in Collector.php) stopped the tool. As a class map, the same directories are read the same way,
- * and a class is found by its name wherever it is declared. Moved, not added: a class listed by both would be compared,
- * and reported, twice.
+ * QueryMonitor\Data in Collector.php) stopped the tool. Such a file moves to a class map, where a class is found by its
+ * name wherever it is declared; moved, not added, or a class listed by both would be compared, and reported, twice.
+ * Only such files: the tool looks up every name it meets, those of the dependencies too, in the project first, and a
+ * class map directory is read file by file on each lookup. The whole of the framework's src/ as a class map took its
+ * comparison from 20 seconds to over 8 minutes (0.1.51).
  */
-it('reads the PSR-4 and PSR-0 directories as a class map on both sides', function (): void {
+it('moves to a class map only the files whose classes PSR-4 and PSR-0 do not find, read from each side', function (): void {
     $manifest = ['name' => 'acme/library', 'autoload' => [
         'psr-4' => ['Acme\\' => 'src/', 'Acme\\Extra\\' => ['extra/', 'more']],
         'psr-0' => ['Legacy_' => 'lib/'],
         'classmap' => ['stubs/'],
         'files' => ['helpers.php'],
     ]];
+    $history = [
+        // Found by PSR-4, though the file names other classes and holds an anonymous one
+        'file src/Greeter.php <?php namespace Acme; #[Final] final class Greeter { public function make(): object { return new #[Anonymous] class { }; } public function name(): string { return Greeter::class; } }',
+        'file src/Mode.php <?php namespace Acme; enum Mode: string { case Fast = "fast"; }',
+        'file extra/Sub/Thing.php <?php namespace Acme\Extra\Sub; interface Thing { }',
+        'file more/Other.php <?php namespace Acme\Extra; trait Other { }',
+        'file lib/Legacy/Old/Thing.php <?php class Legacy_Old_Thing { }',
+        'file src/functions.php <?php namespace Acme; function greet(): void { }',
+        'file src/notes.txt class Text { }',
+        // Not found: a second class in the file, a class in a file of another name, in another namespace
+        'file src/Collector.php <?php namespace Acme; final class Collector { } final class Data { }',
+        'file src/Misnamed.php <?php namespace Acme; final class Renamed { }',
+        'file extra/Wrong.php <?php namespace Acme\Other; final class Wrong { }',
+        'commit first',
+        'tag v1.0.0',
+        // HEAD has its own: one fixed, one added
+        'rm -q src/Misnamed.php',
+        'file src/Renamed.php <?php namespace Acme; final class Renamed { }',
+        'file lib/Legacy/New.php <?php class Legacy_Newer { }',
+        'commit second',
+    ];
 
-    [$code, $output] = contractJobRun(contractJobReport([]), 0, ['commit first', 'tag v1.0.0', 'commit second'], $manifest);
+    [$code, $output] = contractJobRun(contractJobReport([]), 0, $history, $manifest);
 
-    preg_match('/^from (.*)$/m', $output, $from);
-    preg_match('/^to (.*)$/m', $output, $to);
+    preg_match('/^from (\{.*)$/m', $output, $from);
+    preg_match('/^to (\{.*)$/m', $output, $to);
+    preg_match('/^from files (.*)$/m', $output, $fromFiles);
+    preg_match('/^to files (.*)$/m', $output, $toFiles);
 
     expect($code)->toBe(0, $output);
 
     foreach ([$from[1] ?? '', $to[1] ?? ''] as $json) {
-        expect(json_decode($json, true)['autoload'])->toBe(['classmap' => ['extra', 'lib', 'more', 'src', 'stubs'], 'files' => ['helpers.php']]);
+        expect(json_decode($json, true)['autoload'])->toBe([
+            'psr-4' => ['Acme\\' => 'src/', 'Acme\\Extra\\' => ['extra/', 'more']],
+            'psr-0' => ['Legacy_' => 'lib/'],
+            'classmap' => ['harness-api-classmap', 'stubs/'],
+            'files' => ['helpers.php'],
+        ]);
     }
+
+    $common = ['composer.json', 'extra/Sub/Thing.php', 'harness-api-classmap/extra/Wrong.php', 'harness-api-classmap/src/Collector.php', 'lib/Legacy/Old/Thing.php', 'more/Other.php', 'src/Greeter.php', 'src/Mode.php', 'src/functions.php', 'src/notes.txt'];
+    $sorted = static function (array $files): array {
+        sort($files);
+
+        return $files;
+    };
+
+    expect(explode(' ', $fromFiles[1] ?? ''))->toBe($sorted([...$common, 'harness-api-classmap/src/Misnamed.php']))
+        ->and(explode(' ', $toFiles[1] ?? ''))->toBe($sorted([...$common, 'harness-api-classmap/lib/Legacy/New.php', 'src/Renamed.php']))
+        ->and($output)->toContain("Read as a class map in v1.0.0, the files whose classes PSR-4 and PSR-0 do not find:\nextra/Wrong.php\nsrc/Collector.php\nsrc/Misnamed.php\n");
+});
+
+it('leaves the autoloading as it is when no class is outside PSR-4', function (): void {
+    $autoload = ['psr-4' => ['Acme\\' => 'src/']];
+    [$code, $output] = contractJobRun(contractJobReport([]), 0, ['file src/Greeter.php <?php namespace Acme; final class Greeter { }', 'commit first', 'tag v1.0.0'], ['name' => 'acme/library', 'autoload' => $autoload]);
+
+    preg_match('/^to (\{.*)$/m', $output, $to);
+
+    expect($code)->toBe(0, $output)
+        ->and(json_decode($to[1] ?? '', true)['autoload'])->toBe($autoload)
+        ->and($output)->not->toContain('Read as a class map');
+});
+
+it('names a change in a file moved to the class map where the repository has it', function (): void {
+    [$code, $output] = contractJobRun(contractJobReport([
+        ['changed', 'The number of required arguments for Acme\Data#count() increased from 0 to 1', 'harness-api-classmap/src/Collector.php', 9],
+        ['skipped', 'An enum expression Acme\Mode::Fast is not supported in class Acme\Mode in file /tmp/to/harness-api-classmap/src/Mode.php (line 3)', '/harness-api-classmap/src/Mode.php', 3],
+    ]), 3);
+
+    expect($code)->toBe(3, $output)
+        ->and($output)->toContain('::error file=src/Collector.php,line=9::The number of required arguments for Acme\Data#count() increased')
+        ->and($output)->toContain('::warning file=/src/Mode.php,line=3::Not compared, a limit of the tool and not a break: An enum expression Acme\Mode::Fast is not supported in class Acme\Mode in file /tmp/to/src/Mode.php (line 3)');
 });
 
 it('leaves the autoloading as it is when a namespace maps the root of the repository', function (): void {
