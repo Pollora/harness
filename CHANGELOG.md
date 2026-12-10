@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.51] - 2026-12-10
+
 ### Fixed
 
 - **QA-05 reads a class declared in another class's file.** The tool lists the classes of the PSR-4 directories by reading every file, then looks each one up by its name, which PSR-4 resolves to a single file: on `pollora/meiliscout`, `QueryMonitor\Data`, declared in `Collector.php`, stopped it with "could not be found in the located source", and nothing was compared. Both sides now read the PSR-4 and PSR-0 directories as a class map, in the commits made for the check only (moved, not added: each class is compared once). Not when a namespace maps the root of the repository.
