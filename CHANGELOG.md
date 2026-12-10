@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The secret scan (SEC-08) reads the history of the change, not every branch.** gitleaks read `git log --all`, so a finding on a branch nobody had merged (a fake token in a test, for one) failed every pull request of the repository. It now reads the history of `HEAD`, the merge of the change into its base on a pull request: whatever would land is still read in full, from the first commit, and the branch with the finding is reported by its own pull request. Checked with gitleaks 8.30.1: a key on an unmerged branch made the former scan fail and the new one pass, and the same key once merged makes the new scan fail.
+
 ## [0.1.48] - 2026-12-10
 
 ### Changed

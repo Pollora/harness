@@ -685,8 +685,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The history of what is checked out (on a pull request, the merge of the change into its base), not
+      # every branch: by default gitleaks reads `git log --all`, so a finding on a branch nobody merged
+      # failed every pull request of the repository. That branch's own pull request still reports it.
       - name: Scan the history with gitleaks
-        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact --no-banner
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact --no-banner --log-opts=HEAD
 
   downstream:
     name: Downstream — framework with this change (QA-03)
