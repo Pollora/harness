@@ -2,10 +2,6 @@
 
 ## [Unreleased]
 
-### Tests
-
-- The "Public surface of Pollora/framework" job ignores two `laravel/framework` advisories that Packagist stores with an over-broad range (PKSA-4hy6-m98j-dz9f and PKSA-8qx3-n5y5-vvnd, composer/packagist#2042): as stored, they cover every Laravel release, and Composer refused to install any. Temporary, in that job only; the workflows the harness ships are unchanged.
-
 ### Fixed
 
 - **QA-05 is fast again (regression in 0.1.51).** 0.1.51 read the whole of the PSR-4 and PSR-0 directories as a class map, so that a class declared in another class's file is found. But the tool looks up every name it meets, those of the dependencies and of PHP too, in the project first, and BetterReflection reads a class map directory file by file on each lookup: the comparison step of `pollora/framework` went from about 20 seconds to over 8 minutes (11 minutes for the job, limited to 15). The PSR-4 and PSR-0 mappings now stay; only the files whose classes they do not find (a file declaring more than one class, interface, trait or enum, or one whose class no mapping resolves to that file, found from the tokens of each revision) move to a class map, `harness-api-classmap/`, outside those directories, in the commits made for the check only. Each class is still listed, and compared, once; annotations name such a file where the repository has it. A repository without such a file is read as before 0.1.51.
@@ -14,6 +10,7 @@
 
 ### Tests
 
+- The "Public surface of Pollora/framework" job ignores two `laravel/framework` advisories that Packagist stores with an over-broad range (PKSA-4hy6-m98j-dz9f and PKSA-8qx3-n5y5-vvnd, composer/packagist#2042): as stored, they cover every Laravel release, and Composer refused to install any. Temporary, in that job only; the workflows the harness ships are unchanged.
 - `tests/Unit/ContractJobTest.php`: on both sides, only the files PSR-4 and PSR-0 do not find move to the class map (a second class in the file, a class in a file of another name or namespace, PSR-0 included), each side read from its own revision; a file naming `Foo::class`, an anonymous class, an enum, an interface, a trait or only functions stays; a repository with none keeps its autoloading as it is; a change in a moved file is annotated with its own path. The test that required every PSR-4 directory in the class map is replaced: that was the cause of the slowdown.
 - `tests/Unit/ArchitectureVendorIlluminateTest.php` runs ARCH-01 on a project where an installed `Illuminate\Database` class uses a trait nothing installs: with a clean Domain it passes (it stopped on the missing trait); with a Domain importing one Illuminate class and calling another, fully qualified and not installed, it fails naming both with their lines. The scanner is tested on imports, groups, functions, traits, closures, comments, strings and braced namespaces.
 
