@@ -630,7 +630,7 @@ jobs:
             echo '{"name": "harness/wordpress-classes", "version": "1.0.0", "autoload": {"classmap": ["wordpress-stubs.php"]}}' > "$wordpress/composer.json"
           fi
           head_manifest=$(git show HEAD:composer.json)
-          # A commit that only this check sees. An optional class a public API relies on comes from a package the project suggests and requires for development, or, where its tests must not install it, one named in extra.pollora-qa.api-check-require. Those are required there, in the older release too. Not every development dependency: the tool stops on some (laravel/pint maps a directory its archive does not have). The others stay declared, since they weigh on the resolution (orchestra/testbench brings laravel/framework, which then stands for the illuminate/* packages)
+          # A commit that only this check sees. The PSR-4 and PSR-0 directories become a class map: the tool lists the classes of those directories by reading every file, then looks each one up by its name, which PSR-4 resolves to one file only, so a class declared in another class's file stopped the tool. Moved, not added, or each class would be compared twice. Not when a namespace maps the root of the repository, which holds vendor/ there. An optional class a public API relies on comes from a package the project suggests and requires for development, or, where its tests must not install it, one named in extra.pollora-qa.api-check-require. Those are required there, in the older release too. Not every development dependency: the tool stops on some (laravel/pint maps a directory its archive does not have). The others stay declared, since they weigh on the resolution (orchestra/testbench brings laravel/framework, which then stands for the illuminate/* packages)
           prepare() {
             local index manifest blob tree commit
             manifest=$(git show "$1:composer.json" | jq --argjson head "$head_manifest" --arg wordpress "$wordpress" '
@@ -640,6 +640,14 @@ jobs:
               | .require = ($optional + (($head.extra | objects | .["pollora-qa"]["api-check-require"]) // {}) + (.require // {}))
               | .require as $require
               | if has("require-dev") then .["require-dev"] |= with_entries(select(.key as $name | $require | has($name) | not)) else . end
+              | if (.autoload | type) != "object" then . else
+                  .autoload |= (
+                    [(.["psr-4"], .["psr-0"]) | objects | .[] | if type == "array" then .[] else . end] as $directories
+                    | if ($directories | length) == 0 or ($directories | any(. == "" or . == "." or . == "./")) then . else
+                        .classmap = ([((.classmap // []) + $directories)[] | sub("/+$"; "")] | unique)
+                        | del(.["psr-4"], .["psr-0"])
+                      end)
+                end
               | if $wordpress == "" then . else
                   {type: "path", url: $wordpress, options: {symlink: false}} as $repository
                   | .require["harness/wordpress-classes"] = "1.0.0"
@@ -659,17 +667,35 @@ jobs:
           prepare "$tag" harness-api-from
           prepare HEAD harness-api-to
           echo "Comparing the PHP API with $tag"
+          # The report is read in JSON: a change the tool could not check is of the type "skipped" (a symbol that no package autoloads, a constant whose value is an enum case, which BetterReflection does not evaluate), whatever its wording. A wide terminal: an error that stops the tool is printed in a box as wide as the terminal, which split a class name over two lines at 80 columns
+          export COLUMNS=4096
           status=0
-          "$(composer global config bin-dir --absolute)/roave-backward-compatibility-check" --from=harness-api-from --to=harness-api-to --format=github-actions 2>&1 | tee /tmp/bc-check.log || status=$?
-          # A symbol that no package autoloads cannot be reflected: that is a limit of the tool, not a break. It excuses nothing else: each such check is counted among the changes, so any change above that count is a real one
-          unread=$(grep -c 'could not be found in the located source' /tmp/bc-check.log || true)
-          total=$(grep -oE '[0-9]+ backwards-incompatible changes detected' /tmp/bc-check.log | grep -oE '^[0-9]+' || true)
-          if [ "$status" -ne 0 ] && [ "$unread" -gt 0 ] && { [ -z "$total" ] || [ "$total" -eq "$unread" ]; }; then
-            names=$(grep -oE '"[^"]+" could not be found in the located source' /tmp/bc-check.log | cut -d'"' -f2 | sort -u | paste -sd' ' -)
-            echo "::warning::The API could not be compared in full: no package autoloads $names. List the package that declares it in suggest and require-dev, or in extra.pollora-qa.api-check-require, or check by hand the public API that uses it."
-            exit 0
+          "$(composer global config bin-dir --absolute)/roave-backward-compatibility-check" --from=harness-api-from --to=harness-api-to --format=json > /tmp/bc-check.json 2> /tmp/bc-check.log || status=$?
+          cat /tmp/bc-check.log
+          report=$(grep -m 1 '^{"errors":' /tmp/bc-check.json || true)
+          if [ -z "$report" ]; then
+            # Stopped before its report: nothing was compared, so nothing says the API is compatible. The message is the first line of the box under "In <file> line <n>:"
+            cat /tmp/bc-check.json
+            cause=$(awk '/^In .+ line [0-9]+:/ { box = 1; next } box && NF { sub(/^ +/, ""); sub(/ +$/, ""); print; exit }' /tmp/bc-check.log)
+            echo "::error::QA-05 could not compare the API with $tag, the tool stopped: ${cause:-no report, exit code $status (see the log above)}"
+            [ "$status" -ne 0 ] || status=1
+            exit "$status"
           fi
-          exit "$status"
+          # One annotation per change: an error for a break, a warning for a check the tool could not run
+          jq -r 'def escape: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+            .errors[]
+            | (if .modificationType == "skipped" then "warning" else "error" end) as $level
+            | "::\($level)\(if .path then " file=\(.path)\(if .line then ",line=\(.line)" else "" end)" else "" end)::\(if $level == "warning" then "Not compared, a limit of the tool and not a break: " else "" end)\(.description | escape)"' <<< "$report"
+          breaks=$(jq '[.errors[] | select(.modificationType != "skipped")] | length' <<< "$report")
+          skipped=$(jq '[.errors[] | select(.modificationType == "skipped")] | length' <<< "$report")
+          if [ "$breaks" -gt 0 ]; then
+            echo "::error::$breaks backwards-incompatible changes against $tag (and $skipped checks the tool could not run)"
+            exit 3
+          fi
+          if [ "$skipped" -gt 0 ]; then
+            echo "::warning::The API could not be compared in full with $tag: $skipped checks could not run, listed above; the rest shows no break. For a symbol that no package autoloads, list the package that declares it in suggest and require-dev, or in extra.pollora-qa.api-check-require; otherwise check by hand the public API they name."
+          fi
+          exit 0
 
   secrets:
     name: Secrets (SEC-08)

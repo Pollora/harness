@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **QA-05 reads a class declared in another class's file.** The tool lists the classes of the PSR-4 directories by reading every file, then looks each one up by its name, which PSR-4 resolves to a single file: on `pollora/meiliscout`, `QueryMonitor\Data`, declared in `Collector.php`, stopped it with "could not be found in the located source", and nothing was compared. Both sides now read the PSR-4 and PSR-0 directories as a class map, in the commits made for the check only (moved, not added: each class is compared once). Not when a namespace maps the root of the repository.
+- **QA-05 tells a break from a check the tool could not run, by the tool's own report.** The job read the console output and recognised a check it could not run only by the words "could not be found in the located source": any other one, such as a constant whose value is an enum case (`public const self DEFAULT = self::SideSheet;`, which BetterReflection does not evaluate, in its latest version too), was counted as a break, and `pollora/meilifacets` failed with no break at all. The job now reads the tool's JSON report: a change of the type `skipped` is annotated as a warning naming the class and the cause, every other change as an error with its file and line. Only skipped checks: a warning, the job passes. Any other change: the job fails, as before.
+- **An error that stops QA-05 fails the job, with the error, in one line.** When the tool stopped before its report on a class it could not read, the job turned the whole comparison into a warning, though nothing had been compared; and the error, printed in a box 80 columns wide, split the class name over two lines, so the step then died in its own `grep` with no message. The terminal is now 4096 columns wide, and the job fails with `QA-05 could not compare the API with <tag>, the tool stopped: <error>`. **A repository where the tool stopped this way, green with a warning until now, turns red** (advisory in observe mode); one stopped by a class outside PSR-4 no longer stops.
+
+### Tests
+
+- `tests/Unit/ContractJobTest.php` runs the step with a stand-in tool writing a JSON report: skipped checks only (a warning, exit 0), a break beside a skipped check (exit 3), an error that stops the tool (exit 1, the class named), the PSR-4 and PSR-0 directories read as a class map on both sides, and a namespace mapping the root left as it is.
+- The `gates-fail` CI job runs the real tool on a library holding a class declared in another class's file, an enum whose constant is one of its cases and a class extending one from a package nothing installs: with two broken signatures (one of them in that class) the step fails on exactly `2 backwards-incompatible changes`; with none, it passes and warns about the enum constant and the missing parent class.
+
 ## [0.1.50] - 2026-12-10
 
 ### Added
