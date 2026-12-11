@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.55] - 2026-12-11
+
 ### Added
 
 - **`check --mutation-max-files=N` and `--mutation-max-minutes=N`: a run by hand can lift the cost limits of `mutation.scope: "changed-relative"`.** A change refused for its size told the maintainer to "measure by hand" with a command that read the same `.harness.json` and hit the same cap: there was no way to measure it. The two options win over `mutation.max_files` and `mutation.max_minutes` for that run (whole numbers, at least 1; anything else fails before any gate runs). They exist on the command line only: `php-package.yml`, `template.yml` and `mutation-baseline.yml` never pass them, so a pull request cannot lift its own cap, and a test fails if one of them does. The refusal now prints a command that runs: `vendor/bin/pollora-qa check --mutation --mutation-scope=changed-relative --mutation-base=REF --mutation-max-files=N --mutation-max-minutes=M`, with `N` half the passes the change needs without a cache, rounded up, and `M` = `max_minutes × passes / (2 × max_files)` (never less than `max_minutes`), the pace the file allows. **What it does not do:** the message cannot know the target branch; on a branch checkout, give it as `--mutation-base` (`HEAD^1` is right only on the merge commit CI checks out).
