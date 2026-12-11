@@ -58,6 +58,7 @@ jobs:
     outputs:
       branch: ${{ steps.config.outputs.branch }}
       minutes: ${{ steps.config.outputs.minutes }}
+      timeout: ${{ steps.config.outputs.timeout }}
       redis: ${{ steps.config.outputs.redis }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,15 +74,21 @@ jobs:
             exit 1
           fi
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
-          echo "minutes=$(jq -r '.mutation.baseline.minutes // 300' .harness.json)" >> "$GITHUB_OUTPUT"
+          minutes=$(jq -r '.mutation.baseline.minutes // 300' .harness.json)
+          case "$minutes" in
+            ''|*[!0-9]*) echo "::error file=.harness.json::mutation.baseline.minutes is \"$minutes\": give a whole number of minutes."; exit 1 ;;
+          esac
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+          # The job's limit: the budget, plus the installation and the pass that may overrun it. Expressions have no
+          # arithmetic, so it is computed here.
+          echo "timeout=$((minutes + 30))" >> "$GITHUB_OUTPUT"
           echo "redis=$(jq -r 'if ((.services // []) | index("redis")) != null then "true" else "false" end' .harness.json)" >> "$GITHUB_OUTPUT"
 
   measure:
     name: Mutation cache of ${{ needs.setup.outputs.branch }}
     needs: setup
     runs-on: ubuntu-latest
-    # The budget, plus the installation and the pass that may overrun it
-    timeout-minutes: ${{ fromJSON(needs.setup.outputs.minutes) + 30 }}
+    timeout-minutes: ${{ fromJSON(needs.setup.outputs.timeout) }}
     permissions:
       contents: write
     steps:

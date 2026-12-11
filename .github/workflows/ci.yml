@@ -161,6 +161,14 @@ jobs:
       - name: The mutation cache is published without force, and read when missing or stale
         run: bash tests/ci/gates-fail.sh mutation-cache
 
+      # GitHub refuses a workflow file it cannot parse only when it is used: mutation-baseline.yml reached main with an
+      # arithmetic expression. job.workflow_ref and job.workflow_sha exist, but this actionlint does not know them yet.
+      - name: The workflows the harness ships are valid (actionlint)
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -shellcheck= -ignore 'property "workflow_(ref|sha)" is not defined' .github/workflows/*.yml
+
   apply-to-hook:
     name: Applied to Pollora/hook (observe mode)
     runs-on: ubuntu-latest
