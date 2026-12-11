@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`check --mutation-max-files=N` and `--mutation-max-minutes=N`: a run by hand can lift the cost limits of `mutation.scope: "changed-relative"`.** A change refused for its size told the maintainer to "measure by hand" with a command that read the same `.harness.json` and hit the same cap: there was no way to measure it. The two options win over `mutation.max_files` and `mutation.max_minutes` for that run (whole numbers, at least 1; anything else fails before any gate runs). They exist on the command line only: `php-package.yml`, `template.yml` and `mutation-baseline.yml` never pass them, so a pull request cannot lift its own cap, and a test fails if one of them does. The refusal now prints a command that runs: `vendor/bin/pollora-qa check --mutation --mutation-scope=changed-relative --mutation-base=REF --mutation-max-files=N --mutation-max-minutes=M`, with `N` half the passes the change needs without a cache, rounded up, and `M` = `max_minutes × passes / (2 × max_files)` (never less than `max_minutes`), the pace the file allows. **What it does not do:** the message cannot know the target branch; on a branch checkout, give it as `--mutation-base` (`HEAD^1` is right only on the merge commit CI checks out).
+
+### Fixed
+
+- **The cap of the relative mutation gate counts Pest passes, not files.** It refused any change touching more than `mutation.max_files` source files, on the ground that each takes two passes; but a file the change adds has no base to measure, and since 0.1.54 a file whose base score comes from the mutation cache (or that the cache does not list) does not either: one pass each. The gate now counts, before running anything, two passes for a file whose base must be measured and one for the others, and refuses more than `2 × max_files` passes. `max_files` keeps its meaning (files measured on both sides) and every change it accepted is still accepted; a change with added files or cached bases now fits where it did not (one modified and two added files under `max_files: 2`). The count is an upper bound (a file near 100 % on the change skips its base, still counted two), and every guard against a false score is unchanged. The refusal says how many passes the change needs and which files count one, and why.
+
+### Tests
+
+- `tests/Unit/RelativeMutationTest.php`: added files count one pass (a change of one modified and two added files passes under `max_files: 2`, refused before); a change over `2 × max_files` passes, added files included, is still refused before Pest runs; the command the refusal prints, parsed and given to `check`'s option handling, measures the whole change; the options lift each limit and keep every other setting, over a scope the command line chose too; zero, negative, fractional, textual, zero-padded, multi-line, empty and over-large values are refused before any gate runs; no shipped workflow passes the options.
+- `tests/Unit/MutationBaselineTest.php`: a file whose base comes from the cache, or that the cache does not list, counts one pass; a file the cache lists without a usable score counts two; a change the cache cannot bring under the cap is refused with the by-hand command sized without the cache.
+
 ## [0.1.54] - 2026-12-11
 
 ### Added

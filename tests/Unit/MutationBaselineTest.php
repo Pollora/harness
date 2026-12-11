@@ -212,6 +212,51 @@ describe('the relative gate with a cache', function (): void {
             ->and($calls)->toBe(['change src/A.php']);
     });
 
+    it('counts one pass for a file whose base score comes from the cache', function (): void {
+        $root = relRepository(['src/A.php' => relMarker(8, 2), 'src/B.php' => relMarker(8, 2)], ['src/A.php' => relMarker(8, 2)."// a\n", 'src/B.php' => relMarker(8, 2)."// b\n"]);
+        $result = cachedGate($root, baselineOfBase($root), $calls, ['max_files' => 1]);
+
+        expect($result->status)->toBe(StepResult::PASSED, $result->detail)
+            ->and($calls)->toBe(['change src/A.php', 'change src/B.php']);
+    });
+
+    it('refuses a change the cache cannot bring under the cap, and sizes the run by hand without the cache', function (): void {
+        $root = relRepository(
+            ['src/A.php' => relMarker(8, 2), 'src/B.php' => relMarker(8, 2), 'src/C.php' => relMarker(8, 2)],
+            ['src/A.php' => relMarker(8, 2)."// a\n", 'src/B.php' => relMarker(8, 2)."// b\n", 'src/C.php' => relMarker(8, 2)."// c\n"],
+        );
+        $result = cachedGate($root, baselineOfBase($root), $calls, ['max_files' => 1]);
+
+        expect($result->status)->toBe(StepResult::FAILED)
+            ->and($result->detail)->toContain('they need up to 3 Pest passes (0 measured on the base and on the change, two passes each; 3 on the change only')
+            ->and($result->detail)->toContain('  src/B.php (one pass: base from the mutation cache)')
+            ->and($result->detail)->toContain('Without the cache every base is measured: 6 passes, so --mutation-max-files=3, and --mutation-max-minutes=45')
+            ->and($calls)->toBe([]);
+    });
+
+    it('counts one pass for a file the cache does not list', function (): void {
+        $root = relRepository(['src/A.php' => relMarker(8, 2)], ['src/README.md' => 'x']);
+        $cache = baselineOfBase($root);
+        relWrite($root, ['src/B.php' => relMarker(9, 1), 'src/C.php' => relMarker(9, 1)]);
+        relGit($root, ['add', '-A']);
+        relGit($root, ['commit', '-q', '-m', 'B and C arrive']);
+        relWrite($root, ['src/B.php' => relMarker(9, 1)."// b\n", 'src/C.php' => relMarker(9, 1)."// c\n"]);
+        relGit($root, ['commit', '-q', '-am', 'change']);
+        $result = cachedGate($root, $cache, $calls, ['max_files' => 1]);
+
+        expect($result->status)->toBe(StepResult::PASSED, $result->detail)
+            ->and($calls)->toBe(['change src/B.php', 'change src/C.php']);
+    });
+
+    it('counts two passes for a file the cache lists without a usable score', function (): void {
+        $root = relRepository(['src/A.php' => relMarker(8, 2), 'src/B.php' => relMarker(8, 2)], ['src/A.php' => relMarker(8, 2)."// a\n", 'src/B.php' => relMarker(8, 2)."// b\n"]);
+        $result = cachedGate($root, baselineOfBase($root, ['src/A.php']), $calls, ['max_files' => 1]);
+
+        expect($result->status)->toBe(StepResult::FAILED)
+            ->and($result->detail)->toContain('they need up to 3 Pest passes (1 measured on the base and on the change')
+            ->and($calls)->toBe([]);
+    });
+
     it('measures the base when the file was edited after the cache measured it', function (): void {
         $root = relRepository(['src/A.php' => relMarker(8, 2)], ['src/README.md' => 'x']);
         $cache = baselineOfBase($root, now: null);
