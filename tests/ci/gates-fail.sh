@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Proves that a gate living only in .github/workflows/php-package.yml fails when it must.
 #
-#     bash tests/ci/gates-fail.sh qa-05|qa-05-limits|sec-08
+#     bash tests/ci/gates-fail.sh qa-05|qa-05-limits|sec-08|mutation-cache
 #
 # Each case builds a throwaway repository that breaks the rule, then runs the step's own script,
 # read from the workflow (never retyped), with the shell GitHub gives a `run:` that names none:
@@ -14,11 +14,13 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 workflow="$root/.github/workflows/php-package.yml"
 git=(git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false)
 
-# Runs a step of the workflow in the given directory; sets $status and leaves the output in $log.
+# Runs a step of the workflow in the given directory; sets $status and leaves the output in $log. A fourth argument
+# names another workflow file of .github/workflows.
 run_step() {
-  local job=$1 step=$2 dir=$3 script
+  local job=$1 step=$2 dir=$3 file=${4:-$workflow} script
+  case "$file" in /*) ;; *) file="$root/.github/workflows/$file" ;; esac
   script=$(mktemp)
-  php "$root/tests/ci/workflow-step.php" "$workflow" "$job" "$step" > "$script"
+  php "$root/tests/ci/workflow-step.php" "$file" "$job" "$step" > "$script"
   echo "::group::Script of \"$step\" ($job), run with bash -e"
   cat "$script"
   echo "::endgroup::"
@@ -116,8 +118,66 @@ case "${1:-}" in
     run_step secrets 'Scan the history with gitleaks' "$repo"
     expect_failure SEC-08 'leaks found: [1-9]'
     ;;
+  mutation-cache)
+    # The repository: its develop branch, and a bare origin the steps fetch from and push to, as GitHub's would be
+    origin=$(mktemp -d)
+    git init -q --bare "$origin"
+    repo=$(mktemp -d)
+    cd "$repo"
+    "${git[@]}" init -q -b develop
+    echo '{}' > composer.json
+    "${git[@]}" add -A
+    "${git[@]}" commit -q -m 'Develop'
+    "${git[@]}" remote add origin "$origin"
+    "${git[@]}" push -q origin develop
+    mkdir .harness
+    written=$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%S+00:00)
+    printf '{"format": 1, "commit": "%s", "updated_at": "%s", "files": {}}\n' "$(git rev-parse HEAD)" "$written" > .harness/mutation-baseline.json
+    export TOKEN='' STORE=harness/mutation-baseline BRANCH=develop MAX_AGE_DAYS=7
+
+    # The scheduled job publishes the cache on a branch of its own, then finds nothing to push for the same file
+    run_step measure 'Publish the cache' "$repo" mutation-baseline.yml
+    expect_success 'Publishing the mutation cache' 'Pushed [0-9a-f]+ to harness/mutation-baseline: Mutation cache of develop'
+    git fetch -q origin "+refs/heads/$STORE:refs/harness/mutation-baseline"
+    run_step measure 'Publish the cache' "$repo" mutation-baseline.yml
+    expect_success 'Publishing an unchanged mutation cache' 'The cache did not change: nothing to push'
+
+    # The branch moved after this run fetched it (another writer): the push is refused, never forced
+    other=$(mktemp -d)
+    git clone -q -b "$STORE" "$origin" "$other"
+    (cd "$other" && echo '{}' > mutation-baseline.json && "${git[@]}" commit -q -am 'Another writer' && git push -q origin "$STORE")
+    printf '\n' >> .harness/mutation-baseline.json
+    run_step measure 'Publish the cache' "$repo" mutation-baseline.yml
+    expect_failure 'Publishing over a branch that moved' 'rejected|non-fast-forward|fetch first'
+    (cd "$other" && "${git[@]}" reset -q --hard HEAD~1 && git push -q --force origin "$STORE")
+
+    # A pull request's checkout reads it from origin, and says it is stale
+    pull=$(mktemp -d)
+    git clone -q -b develop "$origin" "$pull"
+    export GITHUB_OUTPUT GITHUB_STEP_SUMMARY
+    GITHUB_OUTPUT=$(mktemp)
+    GITHUB_STEP_SUMMARY=$(mktemp)
+    run_step quality 'Fetch the mutation cache' "$pull"
+    expect_success 'Reading the mutation cache' '::warning title=Mutation cache is stale::The mutation cache is stale: written 30 days ago, beyond mutation\.baseline\.max_age_days \(7\)' 'Mutation cache of [0-9a-f]+'
+    grep -qx 'file=.harness/mutation-baseline.json' "$GITHUB_OUTPUT" || { echo "::error::The fetch step did not hand the cache to the gate"; exit 1; }
+    cmp -s "$pull/.harness/mutation-baseline.json" <(git show "refs/harness/mutation-baseline:mutation-baseline.json") || { echo "::error::The cache read is not the one published"; exit 1; }
+
+    # Without the branch, every base is measured and nothing is handed to the gate
+    bare=$(mktemp -d)
+    git init -q --bare "$bare"
+    git push -q "$bare" develop
+    pull=$(mktemp -d)
+    git clone -q -b develop "$bare" "$pull"
+    GITHUB_OUTPUT=$(mktemp)
+    run_step quality 'Fetch the mutation cache' "$pull"
+    expect_success 'Reading a missing mutation cache' '::notice title=Mutation cache::No mutation cache'
+    if grep -q '^file=' "$GITHUB_OUTPUT"; then
+      echo "::error::The fetch step handed a cache to the gate though there is none"
+      exit 1
+    fi
+    ;;
   *)
-    echo "Usage: $0 qa-05|qa-05-limits|sec-08" >&2
+    echo "Usage: $0 qa-05|qa-05-limits|sec-08|mutation-cache" >&2
     exit 2
     ;;
 esac

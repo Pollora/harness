@@ -105,14 +105,15 @@ if (! function_exists('gatesCheck')) {
      *
      * @param  list<string>  $names  Step names, in the order of the plan
      * @param  string|null  $coverage  The Clover report, as `check --coverage=FILE` gives it
+     * @param  string|null  $mutationBaseline  The cache of base scores, as `check --mutation-baseline=FILE` gives it
      * @return array{blocks: bool, results: array<string, StepResult>, output: string}
      */
-    function gatesCheck(string $root, array $names, bool $fast = false, bool $mutation = false, ?string $coverage = null): array
+    function gatesCheck(string $root, array $names, bool $fast = false, bool $mutation = false, ?string $coverage = null, ?string $mutationBaseline = null): array
     {
         $config = HarnessConfig::load($root);
         $plan = new Plan($config, $root);
         $steps = array_values(array_filter(
-            $fast ? $plan->fast(null) : $plan->full($coverage, mutation: $mutation),
+            $fast ? $plan->fast(null) : $plan->full($coverage, mutation: $mutation, mutationBaseline: $mutationBaseline),
             static fn ($step): bool => in_array($step->name, $names, true),
         ));
 
@@ -299,6 +300,64 @@ it('fails the mutation ratchet (QA-01) when a real Pest mutation run leaves a mu
 })->skip(
     // Pest mutates only the lines a coverage driver saw run. CI runs this test in the job that loads pcov (Coverage
     // and gates, `pollora-qa check --enforce --coverage`); the test matrix runs with `coverage: none`.
+    ! extension_loaded('pcov') && ! extension_loaded('xdebug'),
+    'Pest mutation testing needs a coverage driver (pcov or Xdebug), and none is loaded',
+);
+
+it('fails the relative mutation gate (QA-01) when a changed file loses points against the cached score of its base', function (bool $weaken): void {
+    $git = static function (string $root, string ...$arguments): string {
+        exec('git -C '.escapeshellarg($root).' -c user.name=t -c user.email=t@example.test -c commit.gpgsign=false '.implode(' ', array_map(escapeshellarg(...), $arguments)).' 2>&1', $output, $code);
+        expect($code)->toBe(0, implode("\n", $output));
+
+        return implode("\n", $output);
+    };
+    $test = static fn (bool $strict): string => "<?php\n\ndeclare(strict_types=1);\n\nuse Acme\\Shop\\Discount;\n\ncovers(Discount::class);\n\ntest('no discount on a small total', function (): void {\n    expect(Discount::of(5))->toBe(0);\n});\n"
+        ."\ntest('ten off a big total', function (): void {\n    expect(Discount::of(500))->".($strict ? 'toBe(10)' : 'toBeInt()').";\n});\n";
+    $source = "<?php\n\ndeclare(strict_types=1);\n\nnamespace Acme\\Shop;\n\nfinal class Discount\n{\n    public static function of(int \$total): int\n    {\n        if (\$total > 100) {\n            return 10;\n        }\n\n        return 0;\n    }\n}\n";
+    $root = gatesProject([
+        'composer.json' => '{"name":"acme/shop","autoload":{"psr-4":{"Acme\\\\Shop\\\\":"src/"}}}',
+        '.gitignore' => "vendor/\n.harness/\n.phpunit.cache/\n",
+        'src/Discount.php' => $source,
+        'tests/DiscountTest.php' => $test(true),
+        'phpunit.xml' => '<?xml version="1.0"?><phpunit bootstrap="vendor/autoload.php" cacheDirectory=".phpunit.cache"><testsuites><testsuite name="Unit"><directory>tests</directory></testsuite></testsuites><source><include><directory>src</directory></include></source></phpunit>',
+    ], ['mutation' => ['scope' => 'changed-relative', 'min' => 0, 'baseline' => ['branch' => 'main']]]);
+    $git($root, 'init', '-q', '-b', 'main');
+    $git($root, 'add', '-A');
+    $git($root, 'commit', '-q', '-m', 'base');
+
+    // The boundary (100, 101) is left untested on purpose: the base scores below 98 %, so it needs a base score.
+    // The scheduled job, on the base: the real command, the real Pest run
+    [$code, $printed] = gatesCli($root, ['mutation-baseline', '--output=.harness/mutation-baseline.json']);
+    $cache = json_decode((string) file_get_contents($root.'/.harness/mutation-baseline.json'), true);
+
+    expect($code)->toBe(0, $printed)
+        ->and($cache['files']['src/Discount.php']['state'])->toBe('measured', $printed);
+
+    // The pull request edits the source and, in the failing case, weakens the test of the branch above 100: the line
+    // still runs (a deleted test would take its mutants out of a --covered-only run), but its value is not checked
+    file_put_contents($root.'/src/Discount.php', str_replace('final class', "/** Ten off above one hundred. */\nfinal class", $source));
+    file_put_contents($root.'/tests/DiscountTest.php', $test(! $weaken));
+    $git($root, 'commit', '-q', '-am', 'change');
+
+    $check = gatesCheck($root, [Plan::MUTATION_RELATIVE], mutation: true, mutationBaseline: '.harness/mutation-baseline.json');
+    $gate = $check['results'][Plan::MUTATION_RELATIVE];
+
+    // The base came from the cache: no base checkout was made
+    expect($gate->detail)->toContain('src/Discount.php', '[base from the cache]')
+        ->and(substr_count($git($root, 'worktree', 'list'), "\n"))->toBe(0);
+
+    if ($weaken) {
+        expect($gate->isFailed())->toBeTrue($check['output'])
+            ->and($gate->detail)->toMatch('/on the base: down \d+(\.\d+)? points \(tolerance 2\), \d+ mutants survive, was \d+/')
+            ->and($check['blocks'])->toBeTrue();
+    } else {
+        expect($gate->status)->toBe(StepResult::PASSED, $check['output'])
+            ->and($check['blocks'])->toBeFalse();
+    }
+})->with([
+    'a test weakened: the file loses points' => [true],
+    'a neutral change: the score holds' => [false],
+])->skip(
     ! extension_loaded('pcov') && ! extension_loaded('xdebug'),
     'Pest mutation testing needs a coverage driver (pcov or Xdebug), and none is loaded',
 );

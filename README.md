@@ -159,6 +159,8 @@ The **Dependency analysis** gate uses the repository's `composer-dependency-anal
 | `pollora-qa check --mutation` | Also runs Pest's mutation testing (`pest --mutate --everything --covered-only`) and compares its score with the ratchet's `msi`; reported, never blocking by itself, except that a recorded `msi` the whole run gives no score for fails the *Ratchet* step |
 | `pollora-qa check --mutation-canary[=FILES]` | Runs no gate: only checks that a mutation score could be believed (mutants load, tests pass on unchanged code run as a mutant) |
 | `pollora-qa check --mutation --mutation-base=REF` | With a limited `mutation.scope` in `.harness.json`, the commit the changed files are counted from (and, for `changed-relative`, the base each file is measured on) (default `HEAD^1`) |
+| `pollora-qa check --mutation --mutation-baseline=FILE` | With `mutation.scope: "changed-relative"`, reads the base score of each file from a cache instead of measuring the base (see [A cache of the base scores](#a-cache-of-the-base-scores)) |
+| `pollora-qa mutation-baseline [--previous=FILE] [--output=FILE] [--minutes=N] [--files=A,B]` | Measures the mutation score of each source file, one at a time, and writes that cache (default `.harness/mutation-baseline.json`); the scheduled job of `mutation-baseline.yml` runs it |
 | `pollora-qa promote-report [--json] [<path>... \| --root=<dir> [--only=a,b]]` | For each observed rule, what would block here if it became enforced (read only, see [Promoting a rule](#promoting-a-rule)); with paths or `--root`, one rule x repository matrix |
 | `pollora-qa check --mutation --mutation-scope=all\|changed\|added\|changed-relative` | What `--mutation` mutates in this run, over the `mutation.scope` of `.harness.json`. A limited scope is held to `mutation.min`, or to 50 % when the file sets none; an unknown value fails before any gate runs |
 | `pollora-qa ratchet [--update]` | Compares the metrics with `.harness.json`; `--update` records improvements, never regressions |
@@ -327,6 +329,42 @@ Only `scope` is needed; the other keys are optional and shown with their default
 - **A score is refused rather than believed**, on the change and on the base, in the cases that already gave a false figure: the tests fail on unchanged code run as a mutant (above); Pest could not write its temporary files (every mutant process fails and counts as killed: 100 %; the gate fails and names the directory); the test bootstrap loads **Patchwork** (Brain Monkey does) and Patchwork's stream wrapper replaced Pest's, so the mutants never load (every one survives) or the process dies (every one counts as killed, 100 % that no test earned). Pest's compact report shows neither, and the line `\Patchwork\CodeManipulation\Stream::reinstateWrapper();` also appears in the output of a healthy run (the framework's), so the gate does not read the output for it. It refuses on what it can see: a repository that has `antecedent/patchwork` and no test bootstrap (`tests/*.php`, `tests/*/*.php`, `phpunit.xml*`) that reads `PEST_MUTATION_TESTING` fails before any run, naming the fix (the framework's `tests/bootstrap.php` gives the wrapper back to Pest); and a run in which **at least 5 mutants all survive** (`859 untested, 0 tested`, the first failure above) is `unmeasured`. The check on the repository only proves the bootstrap *mentions* the variable: whether it works is checked by running it (see [A score needs proof that mutants load](#a-score-needs-proof-that-mutants-load)). A genuine 0 % on 4 mutants is judged like any other score; a genuine 100 % is believed.
 - **The cost is capped, and the cap fails.** Two passes per file: measured on the framework, a small file of 49 mutants takes about three minutes a pass (see the CHANGELOG), so the defaults are `max_files: 3` and `max_minutes: 15`. A change that touches more files than `max_files` fails **before anything runs**, naming the files and what to do (raise the key, split the change, measure by hand): measuring only some would let the others through. A release pull request does not reach this limit in the reusable workflow, which does not run the gate there (above); run by hand, `check` applies it as to any other change. During the run, a pass that the passes so far say would run past `max_minutes` is not started; the gate then fails and lists each file it did not reach (`not measured: the time budget ran out`), never green. A pass already started is not interrupted, so the job can overrun by one pass; the `timeout-minutes: 30` of the quality job stays the hard limit.
 - **What it does not see.** A change that only edits tests touches no source file and measures nothing (as with the other scopes). A regression spread over files the change does not touch is invisible. A renamed file is found by git's similarity detection (`-M`); a copied file counts as new. A suite whose result depends on files git ignores, or on a classmap-authoritative autoloader of the change, may read `base unmeasured`. The parallel and the single-process runs do not give exactly the same counts (above), and the gate does not know which of the two measured each side: that is what the tolerance is for.
+
+### A cache of the base scores
+
+The relative gate measures each file twice, on the change and on the base: on the framework, about 15 minutes for one file of 46 mutants. A repository can measure the base once, at night, and have each pull request measure only the change:
+
+```json
+"mutation": { "scope": "changed-relative", "min": 80, "baseline": { "branch": "develop", "max_age_days": 7, "minutes": 300 } }
+```
+
+`branch` is the branch pull requests target; `max_age_days` (7) and `minutes` (300, at most 330) are optional. Then a job of its own, in a scheduled workflow, calls the second reusable workflow; it is the only one that writes to the repository, hence `contents: write`:
+
+```yaml
+on:
+  schedule:
+    - cron: '41 1 * * *'
+  workflow_dispatch:
+
+jobs:
+  mutation-baseline:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: Pollora/harness/.github/workflows/mutation-baseline.yml@v0.1.54
+    permissions:
+      contents: write
+```
+
+It can sit in the workflow that calls `php-package.yml`, which keeps `contents: read` for its own job.
+
+- **What the job does.** It checks out `branch`, lists every source file (the files `changed-relative` would consider) with its git blob, and measures them one at a time with the run the gate uses (`pest --mutate --path=<file>`, with every guard above: Pest unable to write its mutants, the tests failing on unchanged code run as a mutant, no mutated source seen executed, all mutants surviving, Patchwork without the bootstrap fix). It stops before a pass that would end after `minutes`. Then it pushes `mutation-baseline.json` to the branch `harness/mutation-baseline`, as a commit on top of the previous one, never forced (one run at a time per repository); a push made with the job's token starts no workflow. The file is also kept as an artifact of the run.
+- **A cache fills over several runs.** The framework has 666 source files of several minutes each: one run of five hours does not measure them all. Each run measures, in this order, the files new or edited since the previous cache and those it has not reached yet (`pending`), then the scores older than `max_age_days`, oldest first, so that a score follows the tests. A score whose file did not change is kept. The input `files` of `mutation-baseline.yml` (comma-separated paths) measures those files only, in that run.
+- **What a pull request does.** The *Quality gates* job fetches `harness/mutation-baseline` from the repository (never from the pull request: its token cannot write the branch, and a fork has none) and passes the file to `check --mutation-baseline`. For each file the change touches whose base needs a score (below `100 - tolerance` on the change):
+  - the cache measured the very blob the file has on the base: its score is the base's, and only the change is measured. The line ends with `[base from the cache]`;
+  - the cache does not list the file: it reached the branch after the cache was written, so it is **new**, held to `min` (`new since the mutation cache of <commit>`);
+  - the cache lists it without a usable score (edited since, not reached yet, or unmeasurable there): the base is measured, as without a cache, and the line says why (`[base measured: edited since the cache measured it]`).
+  No cache at all (the branch does not exist yet, the file is not readable or of another format): every base is measured, and the job and the gate say so. A cache never makes the gate more lenient than measuring: a score is used only for the exact file it measured, and everything else falls back to the measure or to `min`.
+- **A stale cache is reported.** When the cache was written more than `max_age_days` ago (the job stopped running, or keeps failing), the fetch step annotates a warning and the gate prints `! The mutation cache is stale: written N days ago`. Its scores are still used: they are tied to the blob of the file, so only the tests can have changed since, which usually raises a score. It never fails the gate on its own.
+- **What it does not see.** A cached score was measured with the tests of the cache's commit, not those of the base: a test removed from `branch` since the cache, in a file the change also touches, lowers the change's score against a base that was higher, and can refuse the change for a test it did not remove, until the next run of the job measures the file again. The other way, a test added since the cache makes a drop look smaller. `max_age_days` bounds how old a score can be. The cache job and the pull request may run different versions of `pest-plugin-mutate` or of the harness when one of them changed in between; the tolerance absorbs the usual difference, and a new `format` of the file is not read.
 
 ### A longer time limit for the quality job
 

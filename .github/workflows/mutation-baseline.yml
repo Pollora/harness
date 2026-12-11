@@ -1,0 +1,186 @@
+# Pollora harness — the cache of mutation scores the relative gate reads (mutation.scope "changed-relative").
+#
+# The gate measures each file a pull request changes on the change and on its base: two Pest passes per file. This
+# workflow measures the files of the branch pull requests target (mutation.baseline.branch in .harness.json), one at a
+# time with the same run as the gate, and pushes the scores to the branch harness/mutation-baseline. A pull request
+# then reads a file's base score from there when the file on its base is the one the cache measured, and measures the
+# change only. A run has a time budget (mutation.baseline.minutes): a large repository fills the cache over several
+# runs, new and edited files first, then the oldest scores again.
+#
+# Call it from a scheduled workflow, in a job of its own: it is the only one that writes to the repository.
+#
+#   on:
+#     schedule:
+#       - cron: '41 1 * * *'
+#     workflow_dispatch:
+#   jobs:
+#     mutation-baseline:
+#       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+#       uses: Pollora/harness/.github/workflows/mutation-baseline.yml@v0.1.54
+#       permissions:
+#         contents: write
+
+name: Pollora harness mutation cache
+
+on:
+  workflow_call:
+    inputs:
+      php:
+        description: PHP version of the measuring job (the Quality gates job's, 8.4 by default)
+        type: string
+        default: '8.4'
+      files:
+        description: >-
+          Optional. Comma-separated source files to measure in this run, instead of the order the cache follows (new and
+          edited files, then the oldest scores). Every source file is still listed.
+        type: string
+        default: ''
+      store-branch:
+        description: >-
+          The branch the cache is pushed to. Change it only for a trial: php-package.yml reads harness/mutation-baseline.
+        type: string
+        default: harness/mutation-baseline
+
+permissions: {}
+
+# One run at a time per repository: each one starts from the cache the previous one pushed.
+concurrency:
+  group: pollora-harness-mutation-baseline-${{ github.repository }}-${{ inputs.store-branch }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: Read .harness.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      branch: ${{ steps.config.outputs.branch }}
+      minutes: ${{ steps.config.outputs.minutes }}
+      redis: ${{ steps.config.outputs.redis }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: config
+        name: Read mutation.baseline
+        run: |
+          branch=$(jq -r '.mutation.baseline.branch // ""' .harness.json)
+          if [ -z "$branch" ]; then
+            echo "::error file=.harness.json::No mutation.baseline.branch in .harness.json: name the branch pull requests target, for example \"mutation\": {\"scope\": \"changed-relative\", \"baseline\": {\"branch\": \"develop\"}}."
+            exit 1
+          fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "minutes=$(jq -r '.mutation.baseline.minutes // 300' .harness.json)" >> "$GITHUB_OUTPUT"
+          echo "redis=$(jq -r 'if ((.services // []) | index("redis")) != null then "true" else "false" end' .harness.json)" >> "$GITHUB_OUTPUT"
+
+  measure:
+    name: Mutation cache of ${{ needs.setup.outputs.branch }}
+    needs: setup
+    runs-on: ubuntu-latest
+    # The budget, plus the installation and the pass that may overrun it
+    timeout-minutes: ${{ fromJSON(needs.setup.outputs.minutes) + 30 }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.branch }}
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ inputs.php }}
+          extensions: dom, curl, libxml, mbstring, zip, pdo, sqlite, pdo_sqlite${{ needs.setup.outputs.redis == 'true' && ', redis, igbinary' || '' }}
+          coverage: pcov
+
+      - name: Start Redis
+        if: needs.setup.outputs.redis == 'true'
+        run: |
+          docker run -d --name redis -p 6379:6379 redis:7-alpine
+          for _ in $(seq 1 30); do
+            if docker exec redis redis-cli ping | grep -q PONG; then exit 0; fi
+            sleep 1
+          done
+          echo "::error::Redis did not start."
+          exit 1
+
+      - name: Install Composer dependencies
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+        run: |
+          if [ -f composer.lock ]; then
+            composer install --prefer-dist --no-interaction --no-progress
+          else
+            composer update --prefer-dist --no-interaction --no-progress
+          fi
+
+      - name: Fetch the previous cache
+        env:
+          TOKEN: ${{ github.token }}
+          STORE: ${{ inputs.store-branch }}
+        run: |
+          set -uo pipefail
+          mkdir -p .harness
+          auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')")
+          if git "${auth[@]}" fetch --quiet --no-tags --depth=1 origin "+refs/heads/$STORE:refs/harness/mutation-baseline" 2> /dev/null \
+            && git show "refs/harness/mutation-baseline:mutation-baseline.json" > .harness/previous-mutation-baseline.json 2> /dev/null; then
+            echo "Previous cache: $(jq -r '.commit' .harness/previous-mutation-baseline.json), written $(jq -r '.updated_at' .harness/previous-mutation-baseline.json)."
+          else
+            rm -f .harness/previous-mutation-baseline.json
+            echo "No previous cache on $STORE: every file is measured from scratch."
+          fi
+
+      - name: Measure
+        env:
+          FILES: ${{ inputs.files }}
+          MINUTES: ${{ needs.setup.outputs.minutes }}
+        run: |
+          set -uo pipefail
+          args=(--output=.harness/mutation-baseline.json --minutes="$MINUTES")
+          if [ -f .harness/previous-mutation-baseline.json ]; then
+            args+=(--previous=.harness/previous-mutation-baseline.json)
+          fi
+          if [ -n "$FILES" ]; then
+            args+=(--files="$FILES")
+          fi
+          vendor/bin/pollora-qa mutation-baseline "${args[@]}"
+
+      - name: Keep the cache
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harness-mutation-baseline
+          path: .harness/mutation-baseline.json
+          if-no-files-found: ignore
+
+      # A commit made from the file alone, on top of the branch as fetched above, and pushed without force: the
+      # concurrency group keeps runs one at a time, so the branch has not moved since. A token's push starts no workflow.
+      - name: Publish the cache
+        env:
+          TOKEN: ${{ github.token }}
+          STORE: ${{ inputs.store-branch }}
+          BRANCH: ${{ needs.setup.outputs.branch }}
+        run: |
+          set -euo pipefail
+          auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')")
+          parent=$(git rev-parse --verify --quiet refs/harness/mutation-baseline || true)
+          blob=$(git hash-object -w .harness/mutation-baseline.json)
+          tree=$(printf '100644 blob %s\tmutation-baseline.json\n' "$blob" | git mktree)
+          if [ -n "$parent" ] && [ "$(git rev-parse "$parent^{tree}")" = "$tree" ]; then
+            echo "The cache did not change: nothing to push."
+            exit 0
+          fi
+          message="Mutation cache of $BRANCH at $(git rev-parse --short=12 HEAD)"
+          export GIT_AUTHOR_NAME="github-actions[bot]" GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          if [ -n "$parent" ]; then
+            commit=$(git commit-tree "$tree" -p "$parent" -m "$message")
+          else
+            commit=$(git commit-tree "$tree" -m "$message")
+          fi
+          git "${auth[@]}" push --quiet origin "$commit:refs/heads/$STORE"
+          echo "Pushed $commit to $STORE: $message."
+          jq -r '"\(.files | length) files: " + ([.files[] | .state] | group_by(.) | map("\(length) \(.[0])") | join(", "))' .harness/mutation-baseline.json | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
