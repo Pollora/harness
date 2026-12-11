@@ -100,9 +100,10 @@ final readonly class Plan
     /**
      * @param  string|null  $mutationBase  The commit the changed files are counted from (`mutation.scope: "changed"`); `HEAD^1` when null
      * @param  string|null  $budgetsBase  The commit the query budgets are compared with (PERF-01); `HEAD^1` when null
+     * @param  string|null  $mutationBaseline  The cache of the base's scores `changed-relative` reads (`check --mutation-baseline=FILE`); null measures every base
      * @return list<Step>
      */
-    public function full(?string $coverage = null, ?string $infection = null, bool $mutation = false, ?string $mutationBase = null, ?string $budgetsBase = null): array
+    public function full(?string $coverage = null, ?string $infection = null, bool $mutation = false, ?string $mutationBase = null, ?string $budgetsBase = null, ?string $mutationBaseline = null): array
     {
         $score = new MutationScore;
 
@@ -127,7 +128,7 @@ final readonly class Plan
             $this->distributionArchive(),
             $this->performanceBudgets($budgetsBase),
             ...($mutation ? [match (true) {
-                $this->config->mutation->relative() => $this->mutationRelativeToBase($mutationBase),
+                $this->config->mutation->relative() => $this->mutationRelativeToBase($mutationBase, $mutationBaseline),
                 $this->config->mutation->limited() => $this->mutationOfChangedFiles($mutationBase),
                 default => $this->mutation($score),
             }] : []),
@@ -507,9 +508,10 @@ final readonly class Plan
      *
      * See `RelativeMutation` for the rules; the step only wires it to the settings and to `--mutation-base`.
      */
-    private function mutationRelativeToBase(?string $base): Step
+    private function mutationRelativeToBase(?string $base, ?string $baseline): Step
     {
-        $gate = new RelativeMutation($this->cwd, $this->config->mutation, $base ?? ChangedSources::DEFAULT_BASE);
+        $cache = $baseline === null ? null : MutationBaseline::read(str_starts_with($baseline, '/') ? $baseline : $this->cwd.'/'.$baseline);
+        $gate = new RelativeMutation($this->cwd, $this->config->mutation, $base ?? ChangedSources::DEFAULT_BASE, cache: $cache);
 
         return new Step(self::MUTATION_RELATIVE, ['QA-01'], static fn (): StepResult => $gate->run(), requires: ['vendor/pestphp/pest-plugin-mutate']);
     }

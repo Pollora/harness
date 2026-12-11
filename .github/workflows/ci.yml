@@ -158,6 +158,9 @@ jobs:
       - name: SEC-08 fails on a committed secret
         run: bash tests/ci/gates-fail.sh sec-08
 
+      - name: The mutation cache is published without force, and read when missing or stale
+        run: bash tests/ci/gates-fail.sh mutation-cache
+
   apply-to-hook:
     name: Applied to Pollora/hook (observe mode)
     runs-on: ubuntu-latest

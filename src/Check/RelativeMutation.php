@@ -39,6 +39,13 @@ use Pollora\Harness\Support\ChangedSources;
  *   that touches more than `max_files` files before running anything, and stops, failing, before a pass its
  *   predecessors say would overrun `max_minutes`. It never reports the files it did not reach as fine.
  *
+ * - **Cache.** With a cache of the base's scores (`MutationBaseline`, written by a scheduled job), a file whose blob
+ *   on the base is the one the cache measured takes its base score from there and only the change is measured. A
+ *   file the cache does not list was added after it: it is new, held to `min`. A file it lists without a usable
+ *   score (edited since, not reached yet, unmeasurable) has its base measured as without a cache. A cache older than
+ *   `baseline.max_age_days` is reported, and still used: a score is tied to the file's blob, only the tests may have
+ *   moved since.
+ *
  * What it does not see: a change that only edits tests (no source file changed, so nothing is measured) and a
  * regression spread over files the change does not touch.
  */
@@ -62,6 +69,7 @@ final class RelativeMutation
      * @param  (callable(string, list<string>): array{score: float|null, summary: string, output: string, empty: bool, unwritable: bool, unloaded?: string})|null  $runner  One Pest mutation run; `MutationRun::run()` by default
      * @param  (callable(): float)|null  $clock  Seconds; `microtime(true)` by default
      * @param  (callable(string, string): bool)|null  $dependencies  Gives the base checkout its dependencies; `BaseCheckout`'s copy of `vendor/` by default
+     * @param  MutationBaseline|string|null  $cache  The cache of the base's scores; a string says why the one given cannot be used; null without one
      */
     public function __construct(
         private readonly string $cwd,
@@ -70,6 +78,7 @@ final class RelativeMutation
         ?callable $runner = null,
         ?callable $clock = null,
         ?callable $dependencies = null,
+        private readonly MutationBaseline|string|null $cache = null,
     ) {
         $this->runner = $runner === null ? MutationRun::run(...) : Closure::fromCallable($runner);
         $this->clock = $clock === null ? static fn (): float => microtime(true) : Closure::fromCallable($clock);
@@ -141,7 +150,25 @@ final class RelativeMutation
                 $new = in_array($file, $added, true);
                 $before = null;
 
-                if ($this->needsBase($now, $new)) {
+                $newWhy = 'new file';
+                $note = '';
+
+                if ($this->needsBase($now, $new) && $this->cache instanceof MutationBaseline) {
+                    $oldPath = $renamed[$file] ?? $file;
+                    $blob = self::blob($this->cwd, $this->base, $oldPath);
+
+                    if ($blob === null) {
+                        $new = true;
+                    } elseif (! $this->cache->lists($oldPath)) {
+                        $new = true;
+                        $newWhy = sprintf('new since the mutation cache of %s', substr($this->cache->commit, 0, 12));
+                    } else {
+                        $before = $this->cache->measure($oldPath, $blob);
+                        $note = $before instanceof MutationMeasure ? ' [base from the cache]' : ' [base measured: '.$this->cache->missReason($oldPath, $blob).']';
+                    }
+                }
+
+                if (! $before instanceof MutationMeasure && $this->needsBase($now, $new)) {
                     $oldPath = $renamed[$file] ?? $file;
                     $base ??= BaseCheckout::create($this->cwd, $this->base, $this->dependencies);
 
@@ -165,7 +192,8 @@ final class RelativeMutation
                     }
                 }
 
-                $rows[$file] = $this->judge($file, $now, $before, $new);
+                $rows[$file] = $this->judge($file, $now, $before, $new, $newWhy);
+                $rows[$file]['line'] .= $note;
             }
         } finally {
             $base?->remove();
@@ -274,7 +302,7 @@ final class RelativeMutation
      *
      * @return array{status: string, line: string, survivors?: list<string>}
      */
-    private function judge(string $file, MutationMeasure $now, ?MutationMeasure $before, bool $new): array
+    private function judge(string $file, MutationMeasure $now, ?MutationMeasure $before, bool $new, string $newWhy = 'new file'): array
     {
         $settings = $this->settings;
 
@@ -289,7 +317,7 @@ final class RelativeMutation
         $floor = fn (string $why): array => $this->againstMinimum($now, $why);
 
         if ($new) {
-            return $floor('new file');
+            return $floor($newWhy);
         }
 
         if (! $before instanceof MutationMeasure) {
@@ -367,6 +395,8 @@ final class RelativeMutation
             number_format($seconds, 0, '.', ''),
         )];
 
+        array_push($lines, ...$this->cacheLines());
+
         foreach ($files as $file) {
             $row = $rows[$file];
             $lines[] = sprintf('  %s %s: %s', match ($row['status']) {
@@ -394,6 +424,53 @@ final class RelativeMutation
         }
 
         return StepResult::failed(implode("\n", $lines));
+    }
+
+    /**
+     * What the report says of the cache of base scores: where they come from, and whether the cache is stale.
+     *
+     * @return list<string>
+     */
+    private function cacheLines(): array
+    {
+        if ($this->cache === null) {
+            return $this->settings->baselineBranch === null ? [] : ['  No mutation cache given (--mutation-baseline): every base is measured.'];
+        }
+
+        if (is_string($this->cache)) {
+            return [sprintf('  The mutation cache cannot be used (%s): every base is measured.', $this->cache)];
+        }
+
+        $age = $this->cache->ageInDays();
+        $lines = [sprintf('  Base scores from the mutation cache of %s, written %s.', substr($this->cache->commit, 0, 12), $this->cache->updated)];
+
+        if ($age === null || $age > $this->settings->baselineMaxAgeDays) {
+            $lines[] = sprintf(
+                '  ! The mutation cache is stale: %s, beyond mutation.baseline.max_age_days (%d). Its scores are still used where the file is unchanged, but the tests may have changed since; check that the scheduled mutation-baseline job runs.',
+                $age === null ? 'its date cannot be read' : sprintf('written %d days ago', (int) floor($age)),
+                $this->settings->baselineMaxAgeDays,
+            );
+        }
+
+        return $lines;
+    }
+
+    /**
+     * The blob of a file on a commit, null when the commit has no such file.
+     */
+    private static function blob(string $cwd, string $commit, string $file): ?string
+    {
+        $process = proc_open(['git', 'rev-parse', '--verify', '--quiet', $commit.':'.$file], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd);
+
+        if (! is_resource($process)) {
+            return null;
+        }
+
+        $output = trim((string) stream_get_contents($pipes[1]));
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        return proc_close($process) === 0 && $output !== '' ? $output : null;
     }
 
     /**

@@ -31,6 +31,14 @@ namespace Pollora\Harness\Config;
  * ```json
  * "mutation": { "scope": "changed-relative", "min": 80, "tolerance": 2, "min_mutants": 5, "max_files": 3, "max_minutes": 15 }
  * ```
+ *
+ * `baseline` lets `changed-relative` read the score of the base from a cache instead of measuring it: a scheduled job
+ * measures the files of `branch` (the branch pull requests target) within `minutes`, the cache is reported stale past
+ * `max_age_days`, and scores older than that are measured again first. See `Check\MutationBaseline`.
+ *
+ * ```json
+ * "mutation": { "scope": "changed-relative", "min": 80, "baseline": { "branch": "develop", "max_age_days": 7, "minutes": 300 } }
+ * ```
  */
 final readonly class MutationSettings
 {
@@ -78,6 +86,12 @@ final readonly class MutationSettings
      */
     public const float PULL_REQUEST_MINIMUM = 50.0;
 
+    /** Days after which the cache of base scores is reported stale, and a score in it is measured again. */
+    public const int DEFAULT_BASELINE_MAX_AGE_DAYS = 7;
+
+    /** Minutes one run of the cache job may spend measuring (a GitHub job stops at 360). */
+    public const int DEFAULT_BASELINE_MINUTES = 300;
+
     /**
      * @param  'all'|'changed'|'added'|'changed-relative'  $scope  What `check --mutation` mutates
      * @param  float|null  $min  Score (percent, 0 to 100) the changed files must reach; null only reports it. Meaningful for `changed`, `added` and, for new files, `changed-relative`
@@ -85,6 +99,9 @@ final readonly class MutationSettings
      * @param  int  $minMutants  `changed-relative`: mutants a file needs on the base and on the change to be judged (at least 1)
      * @param  int  $maxFiles  `changed-relative`: files measured at most (at least 1)
      * @param  int  $maxMinutes  `changed-relative`: minutes spent measuring at most (at least 1)
+     * @param  string|null  $baselineBranch  `changed-relative`: the branch whose per-file scores a scheduled job caches; null without a cache
+     * @param  int  $baselineMaxAgeDays  Days after which the cache is reported stale and a score in it is measured again (at least 1)
+     * @param  int  $baselineMinutes  Minutes one run of the cache job may spend measuring (1 to 330)
      */
     public function __construct(
         public string $scope = self::ALL,
@@ -93,6 +110,9 @@ final readonly class MutationSettings
         public int $minMutants = self::DEFAULT_MIN_MUTANTS,
         public int $maxFiles = self::DEFAULT_MAX_FILES,
         public int $maxMinutes = self::DEFAULT_MAX_MINUTES,
+        public ?string $baselineBranch = null,
+        public int $baselineMaxAgeDays = self::DEFAULT_BASELINE_MAX_AGE_DAYS,
+        public int $baselineMinutes = self::DEFAULT_BASELINE_MINUTES,
     ) {}
 
     /**
@@ -134,7 +154,30 @@ final readonly class MutationSettings
             $counts[$key] = $value;
         }
 
-        return new self($scope, $min === null ? null : (float) $min, (float) $tolerance, $counts['min_mutants'], $counts['max_files'], $counts['max_minutes']);
+        $baseline = $data['baseline'] ?? null;
+        $branch = null;
+        $maxAge = self::DEFAULT_BASELINE_MAX_AGE_DAYS;
+        $minutes = self::DEFAULT_BASELINE_MINUTES;
+
+        if ($baseline !== null) {
+            if (! is_array($baseline) || ! is_string($baseline['branch'] ?? null) || preg_match('#^[A-Za-z0-9._/-]+$#', $baseline['branch']) !== 1 || str_starts_with($baseline['branch'], '-')) {
+                throw InvalidConfig::invalidMutationOption($path, 'baseline', $baseline, 'an object whose "branch" names the branch pull requests target, such as {"branch": "develop"}');
+            }
+
+            $branch = $baseline['branch'];
+            $maxAge = $baseline['max_age_days'] ?? $maxAge;
+            $minutes = $baseline['minutes'] ?? $minutes;
+
+            if (! is_int($maxAge) || $maxAge < 1) {
+                throw InvalidConfig::invalidMutationOption($path, 'baseline.max_age_days', $maxAge, 'a whole number of days, at least 1');
+            }
+
+            if (! is_int($minutes) || $minutes < 1 || $minutes > 330) {
+                throw InvalidConfig::invalidMutationOption($path, 'baseline.minutes', $minutes, 'a whole number of minutes, from 1 to 330 (a GitHub job stops at 360)');
+            }
+        }
+
+        return new self($scope, $min === null ? null : (float) $min, (float) $tolerance, $counts['min_mutants'], $counts['max_files'], $counts['max_minutes'], $branch, $maxAge, $minutes);
     }
 
     /**
@@ -148,7 +191,7 @@ final readonly class MutationSettings
      */
     public function withScope(string $scope): self
     {
-        return new self($scope, $scope === self::ALL ? $this->min : ($this->min ?? self::PULL_REQUEST_MINIMUM), $this->tolerance, $this->minMutants, $this->maxFiles, $this->maxMinutes);
+        return new self($scope, $scope === self::ALL ? $this->min : ($this->min ?? self::PULL_REQUEST_MINIMUM), $this->tolerance, $this->minMutants, $this->maxFiles, $this->maxMinutes, $this->baselineBranch, $this->baselineMaxAgeDays, $this->baselineMinutes);
     }
 
     /**
@@ -194,11 +237,11 @@ final readonly class MutationSettings
     }
 
     /**
-     * @return array<string, int|float|string>|null null when nothing differs from the default; the `changed-relative` options only when they differ from their defaults
+     * @return array<string, int|float|string|array<string, int|string>>|null null when nothing differs from the default; the `changed-relative` options only when they differ from their defaults
      */
     public function toArray(): ?array
     {
-        if (! $this->limited() && $this->min === null) {
+        if (! $this->limited() && $this->min === null && $this->baselineBranch === null) {
             return null;
         }
 
@@ -209,6 +252,11 @@ final readonly class MutationSettings
             'min_mutants' => $this->minMutants === self::DEFAULT_MIN_MUTANTS ? null : $this->minMutants,
             'max_files' => $this->maxFiles === self::DEFAULT_MAX_FILES ? null : $this->maxFiles,
             'max_minutes' => $this->maxMinutes === self::DEFAULT_MAX_MINUTES ? null : $this->maxMinutes,
+            'baseline' => $this->baselineBranch === null ? null : array_filter([
+                'branch' => $this->baselineBranch,
+                'max_age_days' => $this->baselineMaxAgeDays === self::DEFAULT_BASELINE_MAX_AGE_DAYS ? null : $this->baselineMaxAgeDays,
+                'minutes' => $this->baselineMinutes === self::DEFAULT_BASELINE_MINUTES ? null : $this->baselineMinutes,
+            ], static fn (mixed $value): bool => $value !== null),
         ], static fn (mixed $value): bool => $value !== null);
     }
 

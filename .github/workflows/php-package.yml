@@ -89,6 +89,8 @@ jobs:
       downstream: ${{ steps.config.outputs.downstream }}
       mutation: ${{ steps.config.outputs.mutation }}
       mutation-scope: ${{ steps.config.outputs.mutation-scope }}
+      mutation-baseline: ${{ steps.config.outputs.mutation-baseline }}
+      mutation-baseline-max-age: ${{ steps.config.outputs.mutation-baseline-max-age }}
       msi: ${{ steps.config.outputs.msi }}
       redis: ${{ steps.config.outputs.redis }}
       harness: ${{ steps.harness.outputs.pin }}
@@ -115,6 +117,9 @@ jobs:
           # A repository whose tests need a service lists it under "services" (today: "redis").
           echo "redis=$(jq -r 'if ((.services // []) | index("redis")) != null then "true" else "false" end' .harness.json)" >> "$GITHUB_OUTPUT"
           echo "mutation-scope=$(jq -r '.mutation.scope // "all"' .harness.json)" >> "$GITHUB_OUTPUT"
+          # mutation.baseline: the branch whose per-file scores mutation-baseline.yml caches, for the relative gate to read.
+          echo "mutation-baseline=$(jq -r '.mutation.baseline.branch // ""' .harness.json)" >> "$GITHUB_OUTPUT"
+          echo "mutation-baseline-max-age=$(jq -r '.mutation.baseline.max_age_days // 7' .harness.json)" >> "$GITHUB_OUTPUT"
           echo "msi=$(jq -r 'if (.ratchet.msi // null) != null then "true" else "false" end' .harness.json)" >> "$GITHUB_OUTPUT"
           echo "mutation=$(jq -r 'if (.ratchet.msi // null) != null or ((.mutation.scope // "all") | IN("changed", "added", "changed-relative")) then "true" else "false" end' .harness.json)" >> "$GITHUB_OUTPUT"
 
@@ -229,6 +234,49 @@ jobs:
       - name: Install Semgrep
         run: pipx install semgrep==1.186.0
 
+      # mutation.baseline: the scores of the target branch, file by file, that mutation-baseline.yml writes on a branch of
+      # its own (harness/mutation-baseline). With it the relative gate measures a file on the change only, when the file
+      # on the base is the one the cache measured. It is read from the repository, never from the pull request, which
+      # cannot write that branch (its token is read-only, and a fork has none). Without it every base is measured.
+      - name: Fetch the mutation cache
+        id: mutation-cache
+        if: github.event_name == 'pull_request' && needs.setup.outputs.mutation-scope == 'changed-relative' && needs.setup.outputs.mutation-baseline != ''
+        env:
+          TOKEN: ${{ github.token }}
+          MAX_AGE_DAYS: ${{ needs.setup.outputs.mutation-baseline-max-age }}
+        run: |
+          set -uo pipefail
+          store=harness/mutation-baseline
+          file=.harness/mutation-baseline.json
+          auth=()
+          if [ -n "${TOKEN:-}" ]; then
+            auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')")
+          fi
+          if ! git "${auth[@]}" fetch --quiet --no-tags --depth=1 origin "+refs/heads/$store:refs/harness/mutation-baseline" 2> /dev/null; then
+            message="No mutation cache (the branch $store does not exist yet): every base is measured. The scheduled job of mutation-baseline.yml writes it."
+            echo "::notice title=Mutation cache::$message"
+            printf '> %s\n\n' "$message" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          fi
+          mkdir -p .harness
+          if ! git show "refs/harness/mutation-baseline:mutation-baseline.json" > "$file" 2> /dev/null; then
+            rm -f "$file"
+            echo "::warning title=Mutation cache::The branch $store holds no mutation-baseline.json: every base is measured."
+            exit 0
+          fi
+          updated=$(jq -r '.updated_at // empty' "$file" 2> /dev/null || true)
+          age=""
+          if [ -n "$updated" ] && written=$(date -d "$updated" +%s 2> /dev/null); then
+            age=$(( ($(date +%s) - written) / 86400 ))
+          fi
+          if [ -z "$age" ] || [ "$age" -gt "$MAX_AGE_DAYS" ]; then
+            message="The mutation cache is stale: written ${age:-an unknown number of} days ago, beyond mutation.baseline.max_age_days ($MAX_AGE_DAYS). Its scores are still used where a file is unchanged; check that the scheduled job of mutation-baseline.yml runs."
+            echo "::warning title=Mutation cache is stale::$message"
+            printf '> %s\n\n' "$message" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          fi
+          echo "Mutation cache of $(jq -r '.commit' "$file"), written $updated."
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
       - name: Run every gate
         # QA-04: the pull request's labels say which public surface changes it
         # declares: api-change (additions) or breaking (anything).
@@ -238,6 +286,7 @@ jobs:
           MUTATION_SCOPE: ${{ needs.setup.outputs.mutation-scope }}
           MUTATION_MSI: ${{ needs.setup.outputs.msi }}
           MUTATION_ON_PR: ${{ inputs.mutation-on-pull-request }}
+          MUTATION_CACHE: ${{ steps.mutation-cache.outputs.file }}
           EVENT_NAME: ${{ github.event_name }}
           # What tells a release pull request apart. Branch names are chosen by whoever opens the pull request: they
           # reach the script through the environment only, never inside it.
@@ -296,6 +345,10 @@ jobs:
               else
                 echo "::warning::The checkout is not the pull request's merge commit: mutating the whole repository instead of the changed files."
               fi
+            fi
+            # The cache of base scores, when the step above found one: only the relative gate reads it
+            if [ -n "$flags" ] && [ -n "${MUTATION_CACHE:-}" ] && [ -f "$MUTATION_CACHE" ]; then
+              flags="$flags --mutation-baseline=$MUTATION_CACHE"
             fi
           fi
           vendor/bin/pollora-qa check --coverage=.harness/coverage.xml $flags
