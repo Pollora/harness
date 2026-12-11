@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A module named like a layer is no longer read as a layer (ARCH-01, ARCH-03, CONV-07).** Layers are found by directory name, wherever the directory sits, so the framework's `src/Application` (the module that detects the console and debug mode, with its own `Application`, `Domain`, `Infrastructure` and `UI` directories) was read as an Application layer: everything under it, its Infrastructure and UI included, was held to ARCH-03, a false positive the framework had to cover with its ARCH-03 exemption. A directory named like a layer that has a direct child named like a layer is now a module; its children stay the layers (`Pollora\Application\Application`, `Pollora\Application\Domain`, ...). A package whose layers sit at its root (`src/Domain`, `src/Application`) is read as before, and so is a layer with subdirectories of other names (`Application/Services`). **What it does not do:** a module named like a layer that holds no layer directory is still read as a layer; nothing tells it apart from a layer by its name alone.
+
+### Tests
+
+- `tests/Unit/ArchitectureDiscoveryTest.php`: the framework's layout (`src/Application/{Application,Domain,Infrastructure,UI}` beside `src/Hook/{Application,Domain}`) gives `Acme\Application\Application` and not `Acme\Application` as an Application layer (it failed without the fix); a package with its layers at the root keeps them.
+
 ## [0.1.53] - 2026-12-10
 
 ### Changed
