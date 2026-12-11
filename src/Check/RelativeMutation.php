@@ -35,9 +35,12 @@ use Pollora\Harness\Support\ChangedSources;
  *   serving the original), when every mutant survived, or when the tests fail.
  * - **Nothing is measured twice for nothing.** The change is measured first; a file at or above `100 - tolerance`
  *   cannot have dropped beyond the tolerance, so its base is not measured.
- * - **Cost.** One Pest pass per file and per side (each repeats the suite's own run first): the gate refuses a change
- *   that touches more than `max_files` files before running anything, and stops, failing, before a pass its
- *   predecessors say would overrun `max_minutes`. It never reports the files it did not reach as fine.
+ * - **Cost.** One Pest pass per file and per side (each repeats the suite's own run first). Before running anything the
+ *   gate counts the passes: two for a file whose base must be measured, one for a file measured on the change only
+ *   (added, or whose base score comes from the cache). It refuses a change that needs more than `2 × max_files`
+ *   passes, so `max_files` reads "files measured on both sides" and a change of `max_files` files always fits. It
+ *   stops, failing, before a pass its predecessors say would overrun `max_minutes`. It never reports the files it
+ *   did not reach as fine. `check --mutation-max-files` and `--mutation-max-minutes` lift both for a run by hand.
  *
  * - **Cache.** With a cache of the base's scores (`MutationBaseline`, written by a scheduled job), a file whose blob
  *   on the base is the one the cache measured takes its base score from there and only the change is measured. A
@@ -100,14 +103,18 @@ final class RelativeMutation
             return StepResult::passed(sprintf('  No source file changed since %s: nothing to mutate.', $this->base));
         }
 
-        if (count($changed) > $this->settings->maxFiles) {
-            return StepResult::failed(sprintf(
-                "The change touches %d source files and mutation.max_files is %d: each takes two Pest passes (one on the base, one on the change), so measuring them all would not fit the time of a pull request, and measuring some would let the others through.\nRaise mutation.max_files, split the change, or measure by hand: pollora-qa check --mutation --mutation-scope=changed-relative --mutation-base=%s\n%s",
-                count($changed),
-                $this->settings->maxFiles,
-                $this->base,
-                implode("\n", array_map(static fn (string $file): string => '  '.$file, $changed)),
-            ));
+        $added = ChangedSources::since($this->cwd, $this->base, ChangedSources::ADDED) ?? [];
+        $renamed = ChangedSources::renamed($this->cwd, $this->base);
+        $origins = [];
+
+        foreach ($changed as $file) {
+            $origins[$file] = $this->origin(in_array($file, $added, true), $renamed[$file] ?? $file);
+        }
+
+        $refusal = $this->overCap($changed, $origins);
+
+        if ($refusal !== null) {
+            return StepResult::failed($refusal);
         }
 
         $guard = self::patchworkGuard($this->cwd);
@@ -118,8 +125,6 @@ final class RelativeMutation
 
         $started = ($this->clock)();
         $passes = [];
-        $added = ChangedSources::since($this->cwd, $this->base, ChangedSources::ADDED) ?? [];
-        $renamed = ChangedSources::renamed($this->cwd, $this->base);
         $rows = [];
         $after = [];
 
@@ -154,18 +159,11 @@ final class RelativeMutation
                 $note = '';
 
                 if ($this->needsBase($now, $new) && $this->cache instanceof MutationBaseline) {
-                    $oldPath = $renamed[$file] ?? $file;
-                    $blob = self::blob($this->cwd, $this->base, $oldPath);
-
-                    if ($blob === null) {
-                        $new = true;
-                    } elseif (! $this->cache->lists($oldPath)) {
-                        $new = true;
-                        $newWhy = sprintf('new since the mutation cache of %s', substr($this->cache->commit, 0, 12));
-                    } else {
-                        $before = $this->cache->measure($oldPath, $blob);
-                        $note = $before instanceof MutationMeasure ? ' [base from the cache]' : ' [base measured: '.$this->cache->missReason($oldPath, $blob).']';
-                    }
+                    $origin = $origins[$file];
+                    $new = $origin['new'];
+                    $newWhy = $origin['newWhy'];
+                    $before = $origin['before'];
+                    $note = $origin['note'];
                 }
 
                 if (! $before instanceof MutationMeasure && $this->needsBase($now, $new)) {
@@ -233,6 +231,89 @@ final class RelativeMutation
         }
 
         return "The mutation score cannot be measured here: antecedent/patchwork is installed (Brain Monkey loads it) and no test bootstrap reads PEST_MUTATION_TESTING.\nPatchwork and Pest both rewrite what PHP loads through a stream wrapper on `file`: the mutant is never loaded and every mutant survives, or the process dies and counts as killed, so the score would be wrong in a way Pest does not report. When PEST_MUTATION_TESTING is set, the tests' bootstrap must give the wrapper back, only if Pest's wrapper is on `file`, and load PEST_MUTATION_FILE (the harness README shows how).";
+    }
+
+    /**
+     * Where the base score of a file comes from, decided before anything runs, and the Pest passes that costs.
+     *
+     * A file absent from the base (added, or with no blob there) has no base to measure: one pass, on the change.
+     * With a cache, a file it does not list is new since the cache (one pass), and a file whose blob on the base is
+     * the one it measured takes its base score from there (one pass); any other file has its base measured: two
+     * passes. `uncached` is the same count without the cache, as a run by hand that is not given one makes it.
+     * The count is an upper bound: a file that scores near 100 % on the change skips its base, still counted.
+     *
+     * @return array{new: bool, newWhy: string, before: MutationMeasure|null, note: string, passes: int, uncached: int, why: string}
+     */
+    private function origin(bool $added, string $oldPath): array
+    {
+        $origin = ['new' => false, 'newWhy' => 'new file', 'before' => null, 'note' => '', 'passes' => 2, 'uncached' => 2, 'why' => ''];
+        $blob = $added ? null : self::blob($this->cwd, $this->base, $oldPath);
+
+        if ($blob === null) {
+            return ['new' => true, 'passes' => 1, 'uncached' => 1, 'why' => 'added'] + $origin;
+        }
+
+        if (! $this->cache instanceof MutationBaseline) {
+            return $origin;
+        }
+
+        if (! $this->cache->lists($oldPath)) {
+            return ['new' => true, 'newWhy' => sprintf('new since the mutation cache of %s', substr($this->cache->commit, 0, 12)), 'passes' => 1, 'why' => 'new since the mutation cache'] + $origin;
+        }
+
+        $before = $this->cache->measure($oldPath, $blob);
+
+        if ($before instanceof MutationMeasure) {
+            return ['before' => $before, 'note' => ' [base from the cache]', 'passes' => 1, 'why' => 'base from the mutation cache'] + $origin;
+        }
+
+        return ['note' => ' [base measured: '.$this->cache->missReason($oldPath, $blob).']'] + $origin;
+    }
+
+    /**
+     * The refusal of a change whose Pest passes exceed `2 × max_files`, null when it fits.
+     *
+     * `max_files` counts files whose base must be measured, two passes each (one on the base, one on the change); a
+     * file measured on the change only takes one, so a change of `max_files` files always fits. The refusal gives the
+     * command that measures the change by hand, with the limits it needs.
+     *
+     * @param  list<string>  $changed
+     * @param  array<string, array{passes: int, uncached: int, why: string}>  $origins
+     */
+    private function overCap(array $changed, array $origins): ?string
+    {
+        $allowed = 2 * $this->settings->maxFiles;
+        $passes = array_sum(array_column($origins, 'passes'));
+
+        if ($passes <= $allowed) {
+            return null;
+        }
+
+        $single = count(array_filter($origins, static fn (array $origin): bool => $origin['passes'] === 1));
+        $uncached = array_sum(array_column($origins, 'uncached'));
+        $files = (int) ceil($uncached / 2);
+        $minutes = max($this->settings->maxMinutes, (int) ceil($this->settings->maxMinutes * $uncached / $allowed));
+
+        return sprintf(
+            "The change touches %d source files and mutation.max_files is %d: they need up to %d Pest passes (%d measured on the base and on the change, two passes each; %d on the change only, one pass: added, or whose base score comes from the mutation cache), beyond the %d passes of %d files measured on both sides. Measuring them all would not fit the time of a pull request, and measuring some would let the others through.\nRaise mutation.max_files, split the change, or measure by hand, from a checkout of the change, giving the target branch as the base when %s is not it (HEAD^1 is, on a pull request's merge commit). Without the cache every base is measured: %d passes, so --mutation-max-files=%d, and --mutation-max-minutes=%d at the pace mutation.max_minutes allows (%d minutes for %d passes); these two options exist on the command line only, never in CI:\n  vendor/bin/pollora-qa check --mutation --mutation-scope=changed-relative --mutation-base=%s --mutation-max-files=%d --mutation-max-minutes=%d\n%s",
+            count($changed),
+            $this->settings->maxFiles,
+            $passes,
+            count($changed) - $single,
+            $single,
+            $allowed,
+            $this->settings->maxFiles,
+            $this->base,
+            $uncached,
+            $files,
+            $minutes,
+            $this->settings->maxMinutes,
+            $allowed,
+            $this->base,
+            $files,
+            $minutes,
+            implode("\n", array_map(static fn (string $file): string => '  '.$file.($origins[$file]['passes'] === 1 ? ' (one pass: '.$origins[$file]['why'].')' : ''), $changed)),
+        );
     }
 
     /**

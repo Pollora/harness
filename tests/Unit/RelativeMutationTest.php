@@ -12,6 +12,7 @@ use Pollora\Harness\Config\HarnessConfig;
 use Pollora\Harness\Config\InvalidConfig;
 use Pollora\Harness\Config\MutationSettings;
 use Pollora\Harness\Console\Commands\CheckCommand;
+use Pollora\Harness\Console\Io;
 use Pollora\Harness\Support\BaseCheckout;
 use Pollora\Harness\Support\ChangedSources;
 
@@ -527,7 +528,68 @@ describe('the cost cap of the relative gate', function (): void {
             ->and($result->detail)->toContain('touches 3 source files and mutation.max_files is 2')
             ->and($result->detail)->toContain('src/B.php')
             ->and($result->detail)->toContain('measuring some would let the others through')
+            ->and($result->detail)->toContain('they need up to 6 Pest passes')
+            ->and($result->detail)->toContain('beyond the 4 passes of 2 files measured on both sides')
+            ->and($result->detail)->toContain('vendor/bin/pollora-qa check --mutation --mutation-scope=changed-relative --mutation-base=HEAD^1 --mutation-max-files=3 --mutation-max-minutes=23')
             ->and($calls)->toBe([]);
+    });
+
+    it('counts one pass for a file the change adds, so that max_files files measured on both sides still fit', function (): void {
+        $root = relRepository(['src/A.php' => relMarker(5, 5)], ['src/A.php' => relMarker(5, 5).'//', 'src/B.php' => relMarker(9, 1), 'src/C.php' => relMarker(9, 1)]);
+
+        $result = relativeGate($root, ['max_files' => 2], $calls);
+
+        expect($result->status)->toBe(StepResult::PASSED, $result->detail)
+            ->and($calls)->toBe(['change src/A.php', 'change src/B.php', 'change src/C.php', 'base src/A.php']);
+    });
+
+    it('still refuses a change whose passes exceed twice max_files, added files included, before running anything', function (): void {
+        $root = relRepository(['src/A.php' => relMarker(5, 5), 'src/B.php' => relMarker(5, 5)], ['src/A.php' => relMarker(5, 5).'//', 'src/B.php' => relMarker(5, 5).'//', 'src/C.php' => relMarker(9, 1)]);
+
+        $result = relativeGate($root, ['max_files' => 2, 'max_minutes' => 10], $calls);
+
+        expect($result->status)->toBe(StepResult::FAILED)
+            ->and($result->detail)->toContain('touches 3 source files and mutation.max_files is 2: they need up to 5 Pest passes (2 measured on the base and on the change, two passes each; 1 on the change only')
+            ->and($result->detail)->toContain('  src/C.php (one pass: added)')
+            ->and($result->detail)->toContain('--mutation-max-files=3 --mutation-max-minutes=13')
+            ->and($calls)->toBe([]);
+    });
+
+    it('gives a command that measures the refused change by hand', function (): void {
+        $files = ['src/A.php', 'src/B.php', 'src/C.php', 'src/D.php'];
+        $root = relRepository(
+            ['src/A.php' => relMarker(5, 5), 'src/B.php' => relMarker(5, 5)],
+            ['src/A.php' => relMarker(5, 5).'//', 'src/B.php' => relMarker(5, 5).'//', 'src/C.php' => relMarker(9, 1), 'src/D.php' => relMarker(9, 1)],
+        );
+        $settings = MutationSettings::fromArray(['scope' => 'changed-relative', 'min' => 80, 'max_files' => 1], 'x.json');
+        $refusal = (new RelativeMutation($root, $settings, 'HEAD^1'))->run();
+
+        expect($refusal->status)->toBe(StepResult::FAILED)
+            ->and(preg_match('/^  vendor\/bin\/pollora-qa check (.+)$/m', $refusal->detail, $command))->toBe(1);
+
+        $io = Io::fromArgv($root, explode(' ', $command[1]), fopen('php://memory', 'w+'), fopen('php://memory', 'w+'));
+        $byHand = CheckCommand::mutationSettings($io, $settings);
+
+        expect($byHand)->toBeInstanceOf(MutationSettings::class)
+            ->and($io->flag('mutation'))->toBeTrue()
+            ->and($io->option('mutation-base'))->toBe('HEAD^1');
+
+        $calls = [];
+        $runner = static function (string $cwd, array $paths) use (&$calls, $root): array {
+            $calls[] = ($cwd === $root ? 'change' : 'base').' '.implode(',', $paths);
+
+            return MutationRun::run($cwd, $paths);
+        };
+        $result = (new RelativeMutation($root, $byHand, (string) $io->option('mutation-base'), $runner))->run();
+
+        expect($result->status)->toBe(StepResult::PASSED, $result->detail)
+            ->and([$byHand->maxFiles, $byHand->maxMinutes])->toBe([3, 45])
+            ->and($calls)->toHaveCount(6)
+            ->and($result->detail)->toContain('Mutation score of 4 changed files');
+
+        foreach ($files as $file) {
+            expect($calls)->toContain('change '.$file);
+        }
     });
 
     it('measures a change that touches exactly max_files files', function (): void {
@@ -586,6 +648,77 @@ describe('the cost cap of the relative gate', function (): void {
             ->and($calls)->toBe(['change src/A.php', 'change src/B.php', 'base src/A.php', 'base src/B.php'])
             ->and($result->detail)->toContain('400 s');
     });
+});
+
+describe('the cost limits given on the command line', function (): void {
+    /**
+     * The mutation settings `check` would run with, from a `.harness.json` mutation key and the arguments given.
+     */
+    function commandLineSettings(array $mutation, string ...$argv): MutationSettings|string
+    {
+        $io = Io::fromArgv(harnessTempDir(), $argv, fopen('php://memory', 'w+'), fopen('php://memory', 'w+'));
+
+        return CheckCommand::mutationSettings($io, MutationSettings::fromArray($mutation, 'x.json'));
+    }
+
+    it('lifts max_files and max_minutes for a run by hand, and keeps everything else', function (): void {
+        $settings = commandLineSettings(['scope' => 'changed-relative', 'min' => 70, 'tolerance' => 1, 'min_mutants' => 6, 'max_files' => 3, 'max_minutes' => 15, 'baseline' => ['branch' => 'develop']], '--mutation', '--mutation-max-files=13', '--mutation-max-minutes=65');
+
+        expect($settings)->toBeInstanceOf(MutationSettings::class)
+            ->and([$settings->scope, $settings->min, $settings->tolerance, $settings->minMutants, $settings->maxFiles, $settings->maxMinutes, $settings->baselineBranch])
+            ->toBe(['changed-relative', 70.0, 1.0, 6, 13, 65, 'develop']);
+    });
+
+    it('lifts one limit and keeps the other from the file', function (string $option, array $expected): void {
+        $settings = commandLineSettings(['scope' => 'changed-relative', 'max_files' => 4, 'max_minutes' => 20], $option);
+
+        expect($settings)->toBeInstanceOf(MutationSettings::class)
+            ->and([$settings->maxFiles, $settings->maxMinutes])->toBe($expected);
+    })->with([
+        'files' => ['--mutation-max-files=9', [9, 20]],
+        'minutes' => ['--mutation-max-minutes=90', [4, 90]],
+        'neither' => ['--mutation', [4, 20]],
+    ]);
+
+    it('applies the limits over a scope the command line chose too', function (): void {
+        $settings = commandLineSettings(['scope' => 'added', 'min' => 70], '--mutation-scope=changed-relative', '--mutation-max-files=8');
+
+        expect($settings)->toBeInstanceOf(MutationSettings::class)
+            ->and([$settings->scope, $settings->maxFiles, $settings->min])->toBe(['changed-relative', 8, 70.0]);
+    });
+
+    it('refuses a limit that is not a whole number of at least 1, before any gate runs', function (string $argument, string $message): void {
+        $cwd = harnessTempDir();
+        file_put_contents($cwd.'/.harness.json', '{"profile": "core", "mutation": {"scope": "changed-relative"}}');
+
+        [$code, $output, $errors] = harnessRun(new CheckCommand, $cwd, '--mutation', $argument);
+
+        expect($code)->toBe(1)
+            ->and($errors)->toContain($message)
+            ->and($output)->not->toContain('Pollora harness ·');
+    })->with([
+        'zero' => ['--mutation-max-files=0', '--mutation-max-files is "0". Give a whole number, at least 1.'],
+        'negative' => ['--mutation-max-files=-2', '--mutation-max-files is "-2"'],
+        'fraction' => ['--mutation-max-files=1.5', '--mutation-max-files is "1.5"'],
+        'text' => ['--mutation-max-files=many', '--mutation-max-files is "many"'],
+        'a leading zero' => ['--mutation-max-files=07', '--mutation-max-files is "07"'],
+        'a trailing line' => ["--mutation-max-files=7\n", '--mutation-max-files is "7'],
+        'no value' => ['--mutation-max-files', '--mutation-max-files is "". Give a whole number, at least 1.'],
+        'too large' => ['--mutation-max-files=1000000', '--mutation-max-files is "1000000"'],
+        'minutes zero' => ['--mutation-max-minutes=0', '--mutation-max-minutes is "0". Give a whole number, at least 1.'],
+        'minutes no value' => ['--mutation-max-minutes', '--mutation-max-minutes is ""'],
+    ]);
+
+    it('accepts the largest limit it allows', function (): void {
+        $settings = commandLineSettings(['scope' => 'changed-relative'], '--mutation-max-minutes=999999');
+
+        expect($settings)->toBeInstanceOf(MutationSettings::class)
+            ->and($settings->maxMinutes)->toBe(999999);
+    });
+
+    it('is never passed by the reusable workflows: a pull request cannot lift its own cap', function (string $file): void {
+        expect((string) file_get_contents(__DIR__.'/../../'.$file))->not->toContain('--mutation-max-');
+    })->with(['.github/workflows/php-package.yml', '.github/workflows/template.yml', '.github/workflows/mutation-baseline.yml']);
 });
 
 describe('the relative gate in the plan', function (): void {

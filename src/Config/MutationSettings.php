@@ -25,8 +25,10 @@ namespace Pollora\Harness\Config;
  *
  * `scope: "changed-relative"` is the one that also holds the files a change EDITS: each modified file is measured
  * on the base and on the change, and the change must not lower its score by more than `tolerance` points. A new
- * file is still held to `min`. The run is two Pest passes per file, so `max_files` and `max_minutes` cap its cost,
- * and a file with fewer than `min_mutants` mutants is listed, not judged.
+ * file is still held to `min`. The run is two Pest passes per file whose base is measured and one per file measured
+ * on the change only (added, or whose base score comes from the cache): it may take `2 × max_files` passes, so a
+ * change of `max_files` files always fits, and `max_minutes` caps its time. A file with fewer than `min_mutants`
+ * mutants is listed, not judged.
  *
  * ```json
  * "mutation": { "scope": "changed-relative", "min": 80, "tolerance": 2, "min_mutants": 5, "max_files": 3, "max_minutes": 15 }
@@ -72,7 +74,11 @@ final readonly class MutationSettings
      */
     public const int DEFAULT_MIN_MUTANTS = 5;
 
-    /** Files `changed-relative` measures at most; a change that touches more fails, saying so, instead of measuring some of them. */
+    /**
+     * Files `changed-relative` measures on both sides at most: a change may take `2 ×` this many Pest passes, a file
+     * measured on the change only (added, or base from the cache) taking one. A change that needs more fails, saying
+     * so, instead of measuring some of them.
+     */
     public const int DEFAULT_MAX_FILES = 3;
 
     /** Minutes `changed-relative` may spend measuring; the run stops before a pass it expects to overrun, and fails. */
@@ -97,7 +103,7 @@ final readonly class MutationSettings
      * @param  float|null  $min  Score (percent, 0 to 100) the changed files must reach; null only reports it. Meaningful for `changed`, `added` and, for new files, `changed-relative`
      * @param  float  $tolerance  `changed-relative`: points a modified file's score may lose (0 to 100)
      * @param  int  $minMutants  `changed-relative`: mutants a file needs on the base and on the change to be judged (at least 1)
-     * @param  int  $maxFiles  `changed-relative`: files measured at most (at least 1)
+     * @param  int  $maxFiles  `changed-relative`: files measured on both sides at most, i.e. `2 ×` this many Pest passes (at least 1)
      * @param  int  $maxMinutes  `changed-relative`: minutes spent measuring at most (at least 1)
      * @param  string|null  $baselineBranch  `changed-relative`: the branch whose per-file scores a scheduled job caches; null without a cache
      * @param  int  $baselineMaxAgeDays  Days after which the cache is reported stale and a score in it is measured again (at least 1)
@@ -192,6 +198,17 @@ final readonly class MutationSettings
     public function withScope(string $scope): self
     {
         return new self($scope, $scope === self::ALL ? $this->min : ($this->min ?? self::PULL_REQUEST_MINIMUM), $this->tolerance, $this->minMutants, $this->maxFiles, $this->maxMinutes, $this->baselineBranch, $this->baselineMaxAgeDays, $this->baselineMinutes);
+    }
+
+    /**
+     * The settings for one run by hand whose cost limits the command line lifted (`check --mutation-max-files=`,
+     * `--mutation-max-minutes=`), which win over `.harness.json`. A null limit keeps the file's.
+     *
+     * The reusable workflow never passes them: a pull request cannot raise the cap it is held to.
+     */
+    public function withLimits(?int $maxFiles, ?int $maxMinutes): self
+    {
+        return new self($this->scope, $this->min, $this->tolerance, $this->minMutants, $maxFiles ?? $this->maxFiles, $maxMinutes ?? $this->maxMinutes, $this->baselineBranch, $this->baselineMaxAgeDays, $this->baselineMinutes);
     }
 
     /**

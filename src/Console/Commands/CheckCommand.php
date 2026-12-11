@@ -40,6 +40,8 @@ final class CheckCommand implements Command
               --mutation-baseline=FILE  With mutation.scope changed-relative, a cache of the base's scores (pollora-qa mutation-baseline): a file it measured at the same blob is not measured on the base again
               --budgets-base=REF  The commit the query budgets (PERF-01) are compared with, to refuse a budget that went up (default HEAD^1; "not compared" when it is not in the checkout)
               --mutation-scope=S  all, changed, added or changed-relative: what --mutation mutates in this run, over .harness.json (a limited scope is held to mutation.min, 50 % without one)
+              --mutation-max-files=N    With mutation.scope changed-relative, for a run by hand: the change may take 2 × N Pest passes, over mutation.max_files (CI never passes it)
+              --mutation-max-minutes=N  With mutation.scope changed-relative, for a run by hand: minutes spent measuring, over mutation.max_minutes (CI never passes it)
               --observe           Report failures without failing (overrides .harness.json)
               --enforce           Fail on any failure (overrides .harness.json)
               --strict            Also fail when a gate could not run because a tool is missing (Semgrep, vendor/bin/*), in any mode
@@ -66,17 +68,15 @@ final class CheckCommand implements Command
             default => $config->mode,
         };
 
-        $scope = $io->option('mutation-scope');
+        $mutation = self::mutationSettings($io, $config->mutation);
 
-        if ($scope !== null || $io->flag('mutation-scope')) {
-            if ($scope === null || ! MutationSettings::isScope($scope)) {
-                $io->error(sprintf('--mutation-scope is "%s". Use "all", "changed", "added" or "changed-relative".', $scope ?? ''));
+        if (is_string($mutation)) {
+            $io->error($mutation);
 
-                return self::FAILURE;
-            }
-
-            $config = $config->withMutation($config->mutation->withScope($scope));
+            return self::FAILURE;
         }
+
+        $config = $config->withMutation($mutation);
 
         $plan = new Plan($config, $io->cwd);
         $fast = $io->flag('fast');
@@ -97,6 +97,46 @@ final class CheckCommand implements Command
         }
 
         return $report->hasBlockingFailures() ? self::FAILURE : self::SUCCESS;
+    }
+
+    /**
+     * The mutation settings of this run: `.harness.json`'s, with what the command line chose over them.
+     *
+     * `--mutation-scope` picks the scope; `--mutation-max-files` and `--mutation-max-minutes` lift the cost limits of
+     * `changed-relative` for a run by hand (the reusable workflow never passes them).
+     *
+     * @return MutationSettings|string the settings, or why an option is refused
+     */
+    public static function mutationSettings(Io $io, MutationSettings $settings): MutationSettings|string
+    {
+        $scope = $io->option('mutation-scope');
+
+        if ($scope !== null || $io->flag('mutation-scope')) {
+            if ($scope === null || ! MutationSettings::isScope($scope)) {
+                return sprintf('--mutation-scope is "%s". Use "all", "changed", "added" or "changed-relative".', $scope ?? '');
+            }
+
+            $settings = $settings->withScope($scope);
+        }
+
+        $limits = [];
+
+        foreach (['mutation-max-files', 'mutation-max-minutes'] as $name) {
+            $value = $io->option($name);
+            $limits[$name] = null;
+
+            if ($value === null && ! $io->flag($name)) {
+                continue;
+            }
+
+            if ($value === null || preg_match('/^[1-9]\d{0,5}\z/', $value) !== 1) {
+                return sprintf('--%s is "%s". Give a whole number, at least 1.', $name, $value ?? '');
+            }
+
+            $limits[$name] = (int) $value;
+        }
+
+        return $settings->withLimits($limits['mutation-max-files'], $limits['mutation-max-minutes']);
     }
 
     /**
