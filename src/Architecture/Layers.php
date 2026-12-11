@@ -16,6 +16,13 @@ use RecursiveIteratorIterator;
  * packages such as pollora/ajax use Domain, Application, Port and Adapter at
  * the root. Every directory with one of those names becomes a layer
  * namespace, wherever it sits.
+ *
+ * A directory named like a layer that itself holds layer directories is a
+ * module, not a layer: the framework's `src/Application` (the module that
+ * detects the console and debug mode) holds `Application`, `Domain`,
+ * `Infrastructure` and `UI`. Read as a layer, everything under it, its
+ * Infrastructure included, was held to the rules of the Application layer
+ * (ARCH-03). Its own children stay layers.
  */
 final readonly class Layers
 {
@@ -51,10 +58,12 @@ final readonly class Layers
             $namespace = rtrim($namespace, '\\');
             $roots[] = $namespace;
 
-            foreach (self::directories($directory) as $relative) {
+            $relatives = self::directories($directory);
+
+            foreach ($relatives as $relative) {
                 $name = basename($relative);
 
-                if (isset(self::LAYER_DIRECTORIES[$name])) {
+                if (isset(self::LAYER_DIRECTORIES[$name]) && ! self::holdsLayers($relative, $relatives)) {
                     $layers[self::LAYER_DIRECTORIES[$name]][] = $namespace.'\\'.str_replace('/', '\\', $relative);
                 }
             }
@@ -104,6 +113,22 @@ final readonly class Layers
     public function isHexagonal(): bool
     {
         return $this->of('domain') !== [];
+    }
+
+    /**
+     * Whether a directory has a direct child named like a layer, which makes it a module named like one.
+     *
+     * @param  list<string>  $relatives  Every directory found under the same PSR-4 root
+     */
+    private static function holdsLayers(string $relative, array $relatives): bool
+    {
+        foreach ($relatives as $candidate) {
+            if (dirname($candidate) === $relative && isset(self::LAYER_DIRECTORIES[basename($candidate)])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
