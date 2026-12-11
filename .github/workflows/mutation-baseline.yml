@@ -16,7 +16,7 @@
 #   jobs:
 #     mutation-baseline:
 #       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-#       uses: Pollora/harness/.github/workflows/mutation-baseline.yml@v0.1.54
+#       uses: Pollora/harness/.github/workflows/mutation-baseline.yml@v0.1.55
 #       permissions:
 #         contents: write
 
