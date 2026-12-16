@@ -6,10 +6,10 @@ namespace Pollora\Harness\Rector;
 
 use Pollora\Harness\Profile;
 use Rector\CodeQuality\Rector\BooleanNot\NegatedAndsToPositiveOrsRector;
-use Rector\CodeQuality\Rector\ClassMethod\LocallyCalledStaticMethodToNonStaticRector;
 use Rector\CodeQuality\Rector\Expression\InlineIfToExplicitIfRector;
 use Rector\CodingStyle\Rector\String_\SimplifyQuoteEscapeRector;
 use Rector\Config\RectorConfig;
+use Rector\Configuration\Deprecation\Contract\DeprecatedInterface;
 use Rector\Configuration\RectorConfigBuilder;
 use Rector\DeadCode\Rector\Cast\RecastingRemovalRector;
 use Rector\DeadCode\Rector\ClassMethod\RemoveUnusedPublicMethodParameterRector;
@@ -57,7 +57,8 @@ final class Preset
         RemoveUnusedPublicMethodParameterRector::class,
         NarrowObjectReturnTypeRector::class,
         ReturnNeverTypeRector::class,
-        LocallyCalledStaticMethodToNonStaticRector::class,
+        // A string: recent Rector 2.9 releases deprecate the class, and the older ones this preset accepts still apply it
+        'Rector\CodeQuality\Rector\ClassMethod\LocallyCalledStaticMethodToNonStaticRector',
     ];
 
     /**
@@ -93,7 +94,11 @@ final class Preset
      */
     private static function skips(): array
     {
-        return array_values(array_filter(self::SKIPPED, class_exists(...)));
+        return array_values(array_filter(
+            self::SKIPPED,
+            // Skipping a deprecated rule makes Rector warn: it is in no set any more.
+            static fn (string $rule): bool => class_exists($rule) && ! in_array(DeprecatedInterface::class, (array) class_implements($rule), true),
+        ));
     }
 
     /**

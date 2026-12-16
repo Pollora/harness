@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The Rector preset passes its own gates with the Rector releases that deprecate `LocallyCalledStaticMethodToNonStaticRector`, and no longer warns about skipping it there.
+
 ## [0.1.55] - 2026-12-11
 
 ### Added
