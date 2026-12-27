@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.57] - 2026-12-27
+
 ### Fixed
 
 - The Rector preset no longer applies `ServerVariableToRequestFacadeRector` (rector-laravel 2.7) and `CanonicalHeaderNameRector` (Rector 2.9.5). The first turned `$_SERVER['X']` into `Request::server('X')`, which WordPress code cannot rely on before the Laravel container exists; the second rewrote the case of a header name that tests and clients compare literally. Both made the `main` branch of repositories that resolve the latest Rector fail the gate (debugbar, metabox-bridge, MeiliScout).
