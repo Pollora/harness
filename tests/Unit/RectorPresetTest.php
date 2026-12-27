@@ -28,3 +28,12 @@ it('leaves the `defined() || exit` guard of a WordPress file as it is written', 
     // Rector 2.9 rewrites `defined('ABSPATH') || exit;` into an if block; plugins and their tests (McpConnector's architecture test) read the literal line.
     expect(Preset::SKIPPED)->toContain(InlineIfToExplicitIfRector::class);
 });
+
+it('leaves $_SERVER reads and the case of header names as written', function (): void {
+    // Rector 2.9.5 and rector-laravel 2.7 turned `$_SERVER['X']` into Request::server('X') (the facade may not exist when WordPress reads it) and
+    // header('phpdebugbar-id') into header('Phpdebugbar-Id') (tests and clients compare the literal name): main went red in debugbar, metabox-bridge, MeiliScout.
+    expect(Preset::SKIPPED)->toContain(
+        'RectorLaravel\\Rector\\ArrayDimFetch\\ServerVariableToRequestFacadeRector',
+        'Rector\\CodingStyle\\Rector\\FuncCall\\CanonicalHeaderNameRector',
+    );
+});
