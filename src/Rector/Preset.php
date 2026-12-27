@@ -59,6 +59,11 @@ final class Preset
         ReturnNeverTypeRector::class,
         // A string: recent Rector 2.9 releases deprecate the class, and the older ones this preset accepts still apply it
         'Rector\CodeQuality\Rector\ClassMethod\LocallyCalledStaticMethodToNonStaticRector',
+        // Rector 2.9.5 and rector-laravel 2.7 added them. WordPress code reads $_SERVER on purpose, often before the Laravel container
+        // and its Request facade exist (a server variable is read in bootstrap, mu-plugins, a REST callback); and HTTP header names are
+        // case-insensitive but tests and clients compare the literal string, so a rewrite of header('x-id') is churn with a risk
+        'RectorLaravel\Rector\ArrayDimFetch\ServerVariableToRequestFacadeRector',
+        'Rector\CodingStyle\Rector\FuncCall\CanonicalHeaderNameRector',
     ];
 
     /**
