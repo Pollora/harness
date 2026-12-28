@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.60] - 2026-12-28
+
 ### Fixed
 
 - **The Rector preset no longer moves the properties and scopes of a package's models to Laravel 13 attributes (every profile but `project`).** Rector 2.9.7 bundles rector-laravel, whose rules turned colt's `$table`, `$fillable`, `$casts`, `$hidden`, `$appends` into attributes and made `scopeHasMeta()` protected (19 files): applications extend those models and override or call them, and the attributes do not exist on the Laravel releases a package supports. `Preset::LIBRARY_SKIPPED` lists the rules; a project, which owns its models, keeps them.
