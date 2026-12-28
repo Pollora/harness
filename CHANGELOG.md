@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Rector preset adds the Laravel sets only where Eloquent is installed, and skips the three rules that rewrite a model's public contract.** Rector 2.9.7 bundles rector-laravel, so the sets were added to every repository: in one without Laravel (object-cache, wp-rocket) each file failed with `Class Illuminate\Database\Eloquent\Model was not found while trying to analyse it`. In metabox-bridge the bundled `WithoutTimestampsPropertyToWithoutTimestampsAttributeRector` and `WithoutIncrementingPropertyToWithoutIncrementingAttributeRector` moved the `public $timestamps` and `$incrementing` that applications override into Laravel 13 attributes, and `AddGenericReturnTypeToRelationsRector` wrote the concrete class of a `@template` into a return type.
+
 ## [0.1.58] - 2026-12-28
 
 ### Fixed

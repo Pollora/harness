@@ -37,3 +37,19 @@ it('leaves $_SERVER reads and the case of header names as written', function ():
         'Rector\\CodingStyle\\Rector\\FuncCall\\CanonicalHeaderNameRector',
     );
 });
+
+it('keeps the model-contract rules of rector-laravel out of the preset', function (): void {
+    // Rector 2.9.7 bundles them: metabox-bridge saw its public $timestamps and $incrementing moved to attributes, and a @template written as a class.
+    expect(Preset::SKIPPED)->toContain(
+        'RectorLaravel\\Rector\\Class_\\WithoutTimestampsPropertyToWithoutTimestampsAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\WithoutIncrementingPropertyToWithoutIncrementingAttributeRector',
+        'RectorLaravel\\Rector\\ClassMethod\\AddGenericReturnTypeToRelationsRector',
+    );
+});
+
+it('adds no Laravel set to a repository without Eloquent', function (): void {
+    // object-cache and wp-rocket: "Class Illuminate\\Database\\Eloquent\\Model was not found while trying to analyse it" on every file once Rector bundled the sets.
+    $source = file_get_contents(__DIR__.'/../../src/Rector/Preset.php');
+
+    expect($source)->toContain("class_exists('Illuminate\\Database\\Eloquent\\Model')");
+});
