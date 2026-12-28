@@ -6,7 +6,7 @@
 #
 #   jobs:
 #     harness:
-#       uses: Pollora/harness/.github/workflows/php-package.yml@v0.1.59
+#       uses: Pollora/harness/.github/workflows/php-package.yml@v0.1.60
 #       permissions:
 #         contents: read
 #
