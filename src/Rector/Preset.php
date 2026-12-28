@@ -73,6 +73,37 @@ final class Preset
     ];
 
     /**
+     * The rules that move the properties and methods of a model to the attributes and signatures of Laravel 13.
+     *
+     * They suit an application, which owns its models. A package ships models and traits that applications extend, and reads or overrides
+     * `$table`, `$fillable`, `$casts`, `$hidden`, `$appends`, `$timestamps`, `scopeX()`: moving them to attributes breaks an override, and the
+     * attributes do not exist on the Laravel releases a package supports. Skipped for every profile but a project.
+     *
+     * @var list<class-string>
+     */
+    public const array LIBRARY_SKIPPED = [
+        'RectorLaravel\\Rector\\Class_\\TablePropertyToTableAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\FillablePropertyToFillableAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\GuardedPropertyToGuardedAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\EmptyGuardedPropertyToUnguardedAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\HiddenPropertyToHiddenAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\VisiblePropertyToVisibleAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\AppendsPropertyToAppendsAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\TouchesPropertyToTouchesAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\ConnectionPropertyToConnectionAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\DateFormatPropertyToDateFormatAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\CollectedByPropertyToCollectedByAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\ModelCastsPropertyToCastsMethodRector',
+        'RectorLaravel\\Rector\\Class_\\UnifyModelDatesWithCastsRector',
+        'RectorLaravel\\Rector\\Class_\\NewEloquentBuilderMethodToUseEloquentBuilderAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\NewFactoryMethodToUseFactoryAttributeRector',
+        'RectorLaravel\\Rector\\Class_\\RouteKeyMethodToRouteKeyAttributeRector',
+        'RectorLaravel\\Rector\\ClassMethod\\MakeModelAttributesAndScopesProtectedRector',
+        'RectorLaravel\\Rector\\ClassMethod\\MigrateToSimplifiedAttributeRector',
+        'RectorLaravel\\Rector\\ClassMethod\\ScopeNamedClassMethodToScopeAttributedClassMethodRector',
+    ];
+
+    /**
      * @param  list<string>  $paths  Relative to $root; src by default: Rector rewrites test fixtures (empties their methods, changes the closures a test is about)
      */
     public static function configure(string $root, ?Profile $profile = null, array $paths = []): RectorConfigBuilder
@@ -93,7 +124,7 @@ final class Preset
                 privatization: true,
             )
             ->withPhpSets()
-            ->withSkip(self::skips());
+            ->withSkip(self::skips($profile));
 
         return self::withLaravelSets($builder, $profile);
     }
@@ -103,10 +134,12 @@ final class Preset
      *
      * @return list<class-string>
      */
-    private static function skips(): array
+    private static function skips(?Profile $profile): array
     {
+        $rules = $profile === Profile::Project ? self::SKIPPED : [...self::SKIPPED, ...self::LIBRARY_SKIPPED];
+
         return array_values(array_filter(
-            self::SKIPPED,
+            $rules,
             // Skipping a deprecated rule makes Rector warn: it is in no set any more.
             static fn (string $rule): bool => class_exists($rule) && ! in_array(DeprecatedInterface::class, (array) class_implements($rule), true),
         ));

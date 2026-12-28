@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Pollora\Harness\Profile;
 use Pollora\Harness\Rector\Preset;
 use Rector\CodeQuality\Rector\BooleanNot\NegatedAndsToPositiveOrsRector;
 use Rector\CodeQuality\Rector\Expression\InlineIfToExplicitIfRector;
@@ -52,4 +53,23 @@ it('adds no Laravel set to a repository without Eloquent', function (): void {
     $source = file_get_contents(__DIR__.'/../../src/Rector/Preset.php');
 
     expect($source)->toContain("class_exists('Illuminate\\Database\\Eloquent\\Model')");
+});
+
+it('leaves the properties and scopes of a package model to the package, and modernises them in a project', function (): void {
+    // colt: 19 files, `scopeHasMeta()` made protected, `$fillable` and `$table` moved to attributes: an override or a call from an application breaks.
+    expect(Preset::LIBRARY_SKIPPED)->toContain(
+        'RectorLaravel\\Rector\\Class_\\TablePropertyToTableAttributeRector',
+        'RectorLaravel\\Rector\\ClassMethod\\MakeModelAttributesAndScopesProtectedRector',
+    );
+
+    $skips = new ReflectionMethod(Preset::class, 'skips');
+
+    foreach (Preset::LIBRARY_SKIPPED as $rule) {
+        if (! class_exists($rule)) {
+            continue;
+        }
+
+        expect($skips->invoke(null, Profile::Integration))->toContain($rule)
+            ->and($skips->invoke(null, Profile::Project))->not->toContain($rule);
+    }
 });
