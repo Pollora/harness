@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.58] - 2026-12-28
+
 ### Fixed
 
 - **The WordPress integration job installs every file of core.** `wp core download --version` unpacks a tar.gz with PharData, which cut long file names: on WordPress 7.2, classes of the AI Client could not be loaded, and a suite that used them failed with `Class … not found`. The job now downloads the zip of the same version.
