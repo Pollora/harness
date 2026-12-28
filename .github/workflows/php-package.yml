@@ -580,8 +580,11 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/wordpress"
           version="$WP_VERSION"
-          if [ "$WP_VERSION_INPUT" = "nightly" ]; then version="nightly"; fi
-          wp core download --path="$dir" --version="$version" --force
+          url="https://wordpress.org/wordpress-$version.zip"
+          if [ "$WP_VERSION_INPUT" = "nightly" ]; then url="https://wordpress.org/nightly-builds/wordpress-latest.zip"; fi
+          # The zip, not `--version`: WP-CLI unpacks the tar.gz that option downloads with PharData, which cuts long
+          # file names, and classes of core (the AI Client among them) then cannot be loaded.
+          wp core download "$url" --path="$dir" --force
           # MySQL is healthy before the steps start (service health check); the loop covers a slow first connection.
           for _ in $(seq 1 30); do
             if php -r 'exit(@mysqli_connect("127.0.0.1", "root", "root", "wordpress", 3306) ? 0 : 1);'; then break; fi
