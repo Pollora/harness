@@ -63,6 +63,12 @@ final class Preset
         // and its Request facade exist (a server variable is read in bootstrap, mu-plugins, a REST callback); and HTTP header names are
         // case-insensitive but tests and clients compare the literal string, so a rewrite of header('x-id') is churn with a risk
         'RectorLaravel\Rector\ArrayDimFetch\ServerVariableToRequestFacadeRector',
+        // Applications override `public $timestamps` and `public $incrementing` of a model they extend, and the Laravel 13 attributes
+        // that replace them do not exist on the Laravel a package supports; the generic of a relation is written with its @template
+        // (`HasOne<TRow, $this>`), and this rule replaces it with the concrete class of the first use
+        'RectorLaravel\Rector\Class_\WithoutTimestampsPropertyToWithoutTimestampsAttributeRector',
+        'RectorLaravel\Rector\Class_\WithoutIncrementingPropertyToWithoutIncrementingAttributeRector',
+        'RectorLaravel\Rector\ClassMethod\AddGenericReturnTypeToRelationsRector',
         'Rector\CodingStyle\Rector\FuncCall\CanonicalHeaderNameRector',
     ];
 
@@ -115,7 +121,9 @@ final class Preset
     {
         $sets = 'RectorLaravel\Set\LaravelSetList';
 
-        if ($profile === Profile::Core || ! class_exists($sets)) {
+        // Rector 2.9.7 bundles rector-laravel: the sets exist in a repository that has no Laravel, and its rules fail with "Class
+        // Illuminate\\Database\\Eloquent\\Model was not found while trying to analyse it". The sets are for code that has Eloquent.
+        if ($profile === Profile::Core || ! class_exists($sets) || ! class_exists('Illuminate\Database\Eloquent\Model')) {
             return $builder;
         }
 
