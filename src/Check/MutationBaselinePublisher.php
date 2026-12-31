@@ -62,7 +62,7 @@ final class MutationBaselinePublisher
                 return ['pushed' => false, 'message' => 'Could not fetch '.$this->store.' from '.$this->remote.': the cache was not pushed.'];
             }
 
-            $merged = $remote === null ? $cache : MutationBaseline::merge([$remote, $cache]);
+            $merged = $remote instanceof MutationBaseline ? MutationBaseline::merge([$remote, $cache]) : $cache;
             $json = $merged->toJson();
             $blob = $this->git(['hash-object', '-w', '--stdin'], $json);
             $tree = $blob === null ? null : $this->git(['mktree'], sprintf("100644 blob %s\t%s\n", $blob, MutationBaseline::FILE));

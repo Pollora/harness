@@ -11,6 +11,8 @@ use Pollora\Harness\Check\StepResult;
 use Pollora\Harness\Config\HarnessConfig;
 use Pollora\Harness\Config\InvalidConfig;
 use Pollora\Harness\Config\MutationSettings;
+use Pollora\Harness\Console\Commands\MutationBaselineCommand;
+use Pollora\Harness\Console\Commands\MutationBaselinePublishCommand;
 
 require_once __DIR__.'/../Support/RelativeMutationFixture.php';
 
@@ -719,5 +721,85 @@ describe('the job reading its settings', function (): void {
         proc_close($process);
 
         expect((string) file_get_contents($work.'/out'))->toContain("minutes=90\n")->toContain("shards=3\n")->toContain("processes=\n");
+    });
+});
+
+describe('the command that measures the cache', function (): void {
+    it('refuses what it cannot use, and says which option', function (array $arguments, string $message): void {
+        $root = sixFiles();
+        file_put_contents($root.'/.harness.json', '{"profile": "core"}');
+
+        [$code, , $error] = harnessRun(new MutationBaselineCommand, $root, ...$arguments);
+
+        expect($code)->toBe(1)->and($error)->toContain($message);
+    })->with([
+        'a budget of zero' => [['--minutes=0'], '--minutes is "0"'],
+        'a share out of range' => [['--shard=4/3'], '--shard is "4/3"'],
+        'a share without a count' => [['--shard=2'], '--shard is "2"'],
+        'no worker' => [['--processes=0'], '--processes is "0"'],
+        'a checkpoint of zero' => [['--checkpoint-minutes=0'], '--checkpoint-minutes is "0"'],
+    ]);
+
+    it('writes the whole cache after the queue, lists every file and says what it did', function (): void {
+        $root = sixFiles();
+        file_put_contents($root.'/.harness.json', '{"profile": "core"}');
+
+        // A file that is not in the repository: nothing to measure, every file listed as pending
+        [$code, $out] = harnessRun(new MutationBaselineCommand, $root, '--files=src/Nope.php', '--shard=1/2', '--processes=2');
+        $written = json_decode((string) file_get_contents($root.'/.harness/mutation-baseline.json'), true);
+
+        expect($code)->toBe(0)
+            ->and($out)->toContain('Queue: 0 file(s) to measure (share 1 of 2)', 'Mutation cache written to')
+            ->and(array_keys($written['files']))->toHaveCount(6)
+            ->and($written)->toHaveKey('started_at')
+            ->and(glob($root.'/.harness/*.tmp'))->toBe([]);
+    });
+
+    it('pushes the cache to its branch when asked to, taking the token out of the environment', function (): void {
+        [$root, $remote] = publishingRepository();
+        file_put_contents($root.'/.harness.json', '{"profile": "core"}');
+        putenv('HARNESS_PUBLISH_TOKEN=secret-token-for-the-test');
+
+        try {
+            [$code, $out] = harnessRun(new MutationBaselineCommand, $root, '--files=src/Nope.php', '--publish');
+            $inherited = getenv('HARNESS_PUBLISH_TOKEN');
+        } finally {
+            putenv('HARNESS_PUBLISH_TOKEN');
+        }
+
+        expect($code)->toBe(0)->and($out)->toContain('Pushed')
+            // A child process (the tests of the repository) no longer sees it
+            ->and($inherited)->toBeFalse()
+            ->and(relGit($remote, ['show', 'harness/mutation-baseline:mutation-baseline.json']))->toContain('"src/A.php"');
+    });
+});
+
+describe('the command that pushes what a run left behind', function (): void {
+    it('has nothing to do without a file, and refuses one it cannot read', function (): void {
+        $root = sixFiles();
+
+        [$none, $out] = harnessRun(new MutationBaselinePublishCommand, $root);
+        mkdir($root.'/.harness');
+        file_put_contents($root.'/.harness/mutation-baseline.json', 'not json');
+        [$broken, , $error] = harnessRun(new MutationBaselinePublishCommand, $root);
+
+        expect($none)->toBe(0)->and($out)->toContain('nothing to push')
+            ->and($broken)->toBe(1)->and($error)->toContain('is not JSON');
+    });
+
+    it('merges the file into the branch, and fails when it cannot push', function (): void {
+        [$root, $remote] = publishingRepository();
+        mkdir($root.'/.harness');
+        file_put_contents($root.'/.harness/mutation-baseline.json', cacheWith('c1', '2026-12-31T10:00:00+00:00', ['src/A.php' => entryOf('x', 'measured', '2026-12-31T10:00:00+00:00', 80.0)])->toJson());
+
+        [$pushed, $out] = harnessRun(new MutationBaselinePublishCommand, $root);
+        [$again, $outAgain] = harnessRun(new MutationBaselinePublishCommand, $root);
+        relGit($root, ['remote', 'set-url', 'origin', 'file:///no/such/remote.git']);
+        [$failed, $outFailed] = harnessRun(new MutationBaselinePublishCommand, $root, '--store=other-branch');
+
+        expect($pushed)->toBe(0)->and($out)->toContain('Pushed')
+            ->and($again)->toBe(0)->and($outAgain)->toContain('nothing to push')
+            ->and($failed)->toBe(1)->and($outFailed)->toContain('Could not fetch other-branch');
+        expect(relGit($remote, ['rev-list', '--count', 'harness/mutation-baseline']))->toBe('1');
     });
 });

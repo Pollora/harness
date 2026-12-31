@@ -203,7 +203,7 @@ final class MutationBaselineUpdate
 
         asort($old);
 
-        return array_values(array_filter([...$pending, ...array_keys($old)], fn (string $file): bool => $this->inShare($file)));
+        return array_values(array_filter([...$pending, ...array_keys($old)], $this->inShare(...)));
     }
 
     /**
