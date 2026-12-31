@@ -105,7 +105,7 @@ it('skips the rule with its reason when the whole rule is exempted', function ()
     expect($code)->toBe(0)->and($output)->toContain('no facade will be fixed');
 });
 
-it('keeps CONV-02, CONV-08 and CONV-12 observed: they report and never block', function (): void {
+it('keeps CONV-02, CONV-08 and CONV-12 observed, and CONV-11 and CONV-09 enforced', function (): void {
     expect(array_map(static fn (string $rule): string => Catalogue::all()[$rule]['status'], ['CONV-02', 'CONV-08', 'CONV-11', 'CONV-12', 'CONV-09']))
-        ->toBe(['observed', 'observed', 'observed', 'observed', 'enforced']);
+        ->toBe(['observed', 'observed', 'enforced', 'observed', 'enforced']);
 });
