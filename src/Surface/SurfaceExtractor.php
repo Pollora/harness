@@ -6,6 +6,13 @@ namespace Pollora\Harness\Surface;
 
 use Attribute;
 use FilesystemIterator;
+use PhpParser\Error;
+use PhpParser\Node\Scalar\String_;
+use PhpParser\Node\Stmt\Class_;
+use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor\NameResolver;
+use PhpParser\ParserFactory;
 use PhpToken;
 use Pollora\Harness\Architecture\Layers;
 use Pollora\Harness\Support\WordPressGuards;
@@ -199,8 +206,8 @@ final readonly class SurfaceExtractor
 
     /**
      * Console commands, named the way Laravel and Symfony name them: the
-     * #[AsCommand] attribute, a $defaultName property, a $signature or $name
-     * property, or a setName() call in configure().
+     * #[Signature] or #[AsCommand] attribute, a $defaultName property, a
+     * $signature or $name property, or a setName() call in configure().
      *
      * @return array<string, string>
      */
@@ -226,7 +233,11 @@ final readonly class SurfaceExtractor
     {
         $names = [];
 
-        if (preg_match('/#\[AsCommand\(\s*(?:name:\s*)?[\'"]([^\'"]+)[\'"]/', $source, $match) === 1
+        $signatureName = $this->laravelSignatureName($source);
+
+        if ($signatureName !== null) {
+            $names[] = $signatureName;
+        } elseif (preg_match('/#\[AsCommand\(\s*(?:name:\s*)?[\'"]([^\'"]+)[\'"]/', $source, $match) === 1
             || preg_match('/#\[AsCommand\([^\]]*?\bname:\s*[\'"]([^\'"]+)[\'"]/s', $source, $match) === 1
             || preg_match('/protected\s+(?:\?string\s+|string\s+)?\$(?:signature|name)\s*=\s*[\'"]([a-z][a-z0-9-]*:[^\s\'"{]+)/', $source, $match) === 1
             || preg_match('/(?:public|protected|private)?\s*static\s+(?:\?string\s+|string\s+)?\$defaultName\s*=\s*[\'"]([^\'"|]+)[\'"]/', $source, $match) === 1) {
@@ -240,6 +251,50 @@ final readonly class SurfaceExtractor
         }
 
         return array_values(array_unique($names));
+    }
+
+    /**
+     * Laravel sets the signature from its class attribute before parsing the command name.
+     * Resolve the attribute name statically so aliases and unrelated Signature attributes
+     * are handled without loading Laravel. Only a literal signature's first token is a name.
+     */
+    private function laravelSignatureName(string $source): ?string
+    {
+        if (! str_contains($source, '#[') || stripos($source, 'Signature') === false) {
+            return null;
+        }
+
+        try {
+            $ast = (new ParserFactory)->createForNewestSupportedVersion()->parse($source) ?? [];
+            $ast = (new NodeTraverser(new NameResolver))->traverse($ast);
+        } catch (Error) {
+            return null;
+        }
+
+        foreach ((new NodeFinder)->findInstanceOf($ast, Class_::class) as $class) {
+            foreach ($class->attrGroups as $group) {
+                foreach ($group->attrs as $attribute) {
+                    if (strcasecmp($attribute->name->toString(), 'Illuminate\\Console\\Attributes\\Signature') !== 0) {
+                        continue;
+                    }
+
+                    foreach ($attribute->args as $index => $argument) {
+                        $isSignature = match ($argument->name?->toString()) {
+                            'signature' => true,
+                            null => $index === 0,
+                            default => false,
+                        };
+
+                        if ($isSignature && $argument->value instanceof String_
+                            && preg_match('/[^\s]+/', $argument->value->value, $match) === 1) {
+                            return $match[0];
+                        }
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
     /**

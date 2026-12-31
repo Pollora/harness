@@ -109,6 +109,136 @@ it('records the Symfony Console commands of a package, however they are named', 
     expect($listed)->toBe(['command:new', 'command:pollora:attr', 'command:pollora:typed', 'command:self-update', 'command:version']);
 });
 
+it('records the primary Laravel Signature command name without booting Laravel', function (string $body, array $expected): void {
+    $root = harnessTempDir();
+    mkdir($root.'/src', 0o755, true);
+    file_put_contents($root.'/composer.json', json_encode(['name' => 'pollora/cli', 'autoload' => ['psr-4' => ['Pollora\\Cli\\' => 'src/']]]));
+    file_put_contents($root.'/src/FixtureCommand.php', "<?php\n\nnamespace Pollora\\Cli;\n\n{$body}\n");
+
+    $listed = array_filter((new SurfaceExtractor($root))->extract(), static fn (string $key): bool => str_starts_with($key, 'command:'), ARRAY_FILTER_USE_KEY);
+
+    expect($listed)->toBe($expected);
+})->with([
+    'positional signature with an option' => [
+        <<<'PHP'
+        use Illuminate\Console\Attributes\Signature;
+        use Illuminate\Console\Command;
+
+        #[Signature('pollora:abilities:list {--json : Output as JSON}')]
+        class FixtureCommand extends Command {}
+        PHP,
+        ['command:pollora:abilities:list' => 'command'],
+    ],
+    'named signature takes precedence over the legacy property' => [
+        <<<'PHP'
+        use Illuminate\Console\Attributes\Signature;
+        use Illuminate\Console\Command;
+
+        #[Signature(aliases: ['pollora:old'], signature: "  pollora:status\n{--json}")]
+        class FixtureCommand extends Command
+        {
+            protected $signature = 'pollora:legacy';
+        }
+        PHP,
+        ['command:pollora:status' => 'command'],
+    ],
+    'fully qualified and grouped with another attribute' => [
+        <<<'PHP'
+        #[\Illuminate\Console\Attributes\Signature('pollora:doctor {name}'), \Deprecated]
+        class FixtureCommand extends \Illuminate\Console\Command {}
+        PHP,
+        ['command:pollora:doctor' => 'command'],
+    ],
+    'aliased group import' => [
+        <<<'PHP'
+        use Illuminate\Console\Attributes\{Description, Signature as CommandSignature};
+        use Illuminate\Console\Command;
+
+        #[Description('Lists bindings')]
+        #[CommandSignature('pollora:binding:list')]
+        class FixtureCommand extends Command {}
+        PHP,
+        ['command:pollora:binding:list' => 'command'],
+    ],
+    'unrelated signature attribute does not override a legacy property' => [
+        <<<'PHP'
+        use Vendor\Attributes\Signature;
+        use Illuminate\Console\Command;
+
+        #[Signature('pollora:not-a-command')]
+        class FixtureCommand extends Command
+        {
+            protected $signature = 'pollora:actual';
+        }
+        PHP,
+        ['command:pollora:actual' => 'command'],
+    ],
+    'comment is not a declaration' => [
+        <<<'PHP'
+        use Illuminate\Console\Attributes\Signature;
+
+        // #[Signature('pollora:not-a-command')]
+        class FixtureCommand {}
+        PHP,
+        [],
+    ],
+    'malformed source still uses the existing legacy scan' => [
+        <<<'PHP'
+        use Illuminate\Console\Attributes\Signature;
+
+        #[Signature('pollora:unparsed')]
+        class FixtureCommand
+        {
+            protected $signature = 'pollora:legacy';
+        PHP,
+        ['command:pollora:legacy' => 'command'],
+    ],
+    'method attribute is not a command declaration' => [
+        <<<'PHP'
+        use Illuminate\Console\Attributes\Signature;
+
+        class FixtureCommand
+        {
+            #[Signature('pollora:not-a-command')]
+            public function run(): void {}
+        }
+        PHP,
+        [],
+    ],
+]);
+
+it('requires the surface change label for additions and removals of Laravel Signature commands (QA-04)', function (): void {
+    $root = harnessTempDir();
+    mkdir($root.'/src', 0o755, true);
+    file_put_contents($root.'/composer.json', json_encode(['name' => 'pollora/cli', 'autoload' => ['psr-4' => ['Pollora\\Cli\\' => 'src/']]]));
+    $file = $root.'/src/FixtureCommand.php';
+    file_put_contents($file, <<<'PHP'
+        <?php
+
+        namespace Pollora\Cli;
+
+        use Illuminate\Console\Attributes\Signature;
+        use Illuminate\Console\Command;
+
+        #[Signature('pollora:abilities:list {--json}')]
+        class FixtureCommand extends Command {}
+        PHP);
+    file_put_contents($root.'/api-surface.json', json_encode(['version' => 1, 'surface' => []]));
+
+    $check = new SurfaceCheck($root);
+
+    expect($check->run('none')['passed'])->toBeFalse()
+        ->and(implode("\n", $check->run('none')['lines']))->toContain('api-change')
+        ->and($check->run('additions')['passed'])->toBeTrue();
+
+    file_put_contents($root.'/api-surface.json', json_encode(['version' => 1, 'surface' => ['command:pollora:abilities:list' => 'command']]));
+    file_put_contents($file, str_replace('pollora:abilities:list', 'pollora:abilities:show', (string) file_get_contents($file)));
+
+    expect($check->run('additions')['passed'])->toBeFalse()
+        ->and(implode("\n", $check->run('additions')['lines']))->toContain('breaking')
+        ->and($check->run('all')['passed'])->toBeTrue();
+});
+
 it('lets a command keep its name when .harness.json says why, and still flags another (CONV-06)', function (): void {
     $surface = fixtureSurface() + ['command:new' => 'command', 'command:nectar:mcp' => 'command'];
     $exemptions = [
