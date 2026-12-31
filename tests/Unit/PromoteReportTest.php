@@ -57,7 +57,7 @@ it('says what would block for each observed rule, with the first problems', func
     ]);
     $rows = promoteRows($root);
 
-    expect(array_keys($rows))->toBe(['CONV-02', 'CONV-08', 'CONV-11', 'CONV-12'])
+    expect(array_keys($rows))->toBe(['CONV-02', 'CONV-08', 'CONV-12'])
         ->and($rows['CONV-08']['verdict'])->toBe(PromotionReport::WOULD_BLOCK)
         ->and($rows['CONV-08']['count'])->toBe(1)
         ->and($rows['CONV-08']['first'][0])->toContain('Acme\\Promo\\Open is not final')
@@ -83,15 +83,15 @@ it('says CONV-02 would block a public method that takes a raw registration array
  * @param  array<string, string>  $files
  * @return array<string, array{rule: string, title: string, verdict: string, count: int, first: list<string>, note: string, exempted: string|null}>
  */
-function promoteRowsObserved(array $files): array
+function promoteRowsObserved(array $files, ?array $harness = null): array
 {
-    return withCatalogueStatus('PERF-01', 'observed', fn (): array => withCatalogueStatus('PERF-07', 'observed', fn (): array => withCatalogueStatus('CONV-09', 'observed', fn (): array => promoteRows(promoteProject($files)))));
+    return withCatalogueStatus('PERF-01', 'observed', fn (): array => withCatalogueStatus('PERF-07', 'observed', fn (): array => withCatalogueStatus('CONV-09', 'observed', fn (): array => withCatalogueStatus('CONV-11', 'observed', fn (): array => promoteRows(promoteProject($files, $harness))))));
 }
 
-it('leaves out CONV-09, PERF-01 and PERF-07 now that they are enforced', function (): void {
+it('leaves out CONV-09, CONV-11, PERF-01 and PERF-07 now that they are enforced', function (): void {
     $rows = promoteRows(promoteProject(['src/Open.php' => "namespace Acme\\Promo;\n\nfinal class Open {}"]));
 
-    expect($rows)->not->toHaveKey('CONV-09')->not->toHaveKey('PERF-01')->not->toHaveKey('PERF-07');
+    expect($rows)->not->toHaveKey('CONV-09')->not->toHaveKey('CONV-11')->not->toHaveKey('PERF-01')->not->toHaveKey('PERF-07');
 });
 
 it('says PERF-01 and PERF-07 are not applicable when the repository declares neither, and reads them when it does', function (): void {
@@ -141,9 +141,9 @@ it('says "not applicable" when there is nothing to read, which is not a pass', f
 it('reads the type coverage against the recorded floor, and blocks only below it', function (): void {
     $files = ['src/Untyped.php' => "namespace Acme\\Promo;\n\nfinal class Untyped\n{\n    public function a(\$x) {}\n\n    public function b(int \$y): void {}\n}"];
 
-    $none = promoteRows(promoteProject($files))['CONV-11'];
-    $below = promoteRows(promoteProject($files, ['profile' => 'core', 'ratchet' => ['type_coverage' => 90]]))['CONV-11'];
-    $holds = promoteRows(promoteProject($files, ['profile' => 'core', 'ratchet' => ['type_coverage' => 10]]))['CONV-11'];
+    $none = promoteRowsObserved($files)['CONV-11'];
+    $below = promoteRowsObserved($files, ['profile' => 'core', 'ratchet' => ['type_coverage' => 90]])['CONV-11'];
+    $holds = promoteRowsObserved($files, ['profile' => 'core', 'ratchet' => ['type_coverage' => 10]])['CONV-11'];
 
     expect($none['verdict'])->toBe(PromotionReport::CLEAN)->and($none['note'])->toContain('no floor recorded')
         ->and($below['verdict'])->toBe(PromotionReport::WOULD_BLOCK)->and($below['first'][0])->toContain('below the recorded floor of 90 %')
@@ -178,7 +178,7 @@ it('prints the same report as JSON', function (): void {
     $data = json_decode($out, true, 512, JSON_THROW_ON_ERROR);
 
     expect($code)->toBe(0)
-        ->and(array_column($data['rules'], 'rule'))->toBe(['CONV-02', 'CONV-08', 'CONV-11', 'CONV-12'])
+        ->and(array_column($data['rules'], 'rule'))->toBe(['CONV-02', 'CONV-08', 'CONV-12'])
         ->and($data['rules'][1])->toHaveKeys(['rule', 'title', 'verdict', 'count', 'first', 'note', 'exempted'])
         ->and($data['rules'][1]['verdict'])->toBe('would-block');
 });
