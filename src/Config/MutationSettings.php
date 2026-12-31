@@ -41,6 +41,10 @@ namespace Pollora\Harness\Config;
  * ```json
  * "mutation": { "scope": "changed-relative", "min": 80, "baseline": { "branch": "develop", "max_age_days": 7, "minutes": 300 } }
  * ```
+ *
+ * The same job can be tuned: `shards` splits a run into that many parallel jobs, each measuring a stable share of the
+ * files; `processes` caps the workers of Pest's `--parallel` (Pest uses one per core without it); `checkpoint_minutes`
+ * is the interval at which the partial cache is pushed while a job measures.
  */
 final readonly class MutationSettings
 {
@@ -98,6 +102,15 @@ final readonly class MutationSettings
     /** Minutes one run of the cache job may spend measuring (a GitHub job stops at 360). */
     public const int DEFAULT_BASELINE_MINUTES = 300;
 
+    /** Jobs the cache run is split into: one measures every file. */
+    public const int DEFAULT_BASELINE_SHARDS = 1;
+
+    /** Most jobs a cache run may be split into (a matrix holds 256; more would only multiply the setup of each). */
+    public const int MAX_BASELINE_SHARDS = 16;
+
+    /** Minutes between two pushes of the partial cache while the job measures, so that a stopped runner costs one file and a few minutes. */
+    public const int DEFAULT_BASELINE_CHECKPOINT_MINUTES = 20;
+
     /**
      * @param  'all'|'changed'|'added'|'changed-relative'  $scope  What `check --mutation` mutates
      * @param  float|null  $min  Score (percent, 0 to 100) the changed files must reach; null only reports it. Meaningful for `changed`, `added` and, for new files, `changed-relative`
@@ -108,6 +121,9 @@ final readonly class MutationSettings
      * @param  string|null  $baselineBranch  `changed-relative`: the branch whose per-file scores a scheduled job caches; null without a cache
      * @param  int  $baselineMaxAgeDays  Days after which the cache is reported stale and a score in it is measured again (at least 1)
      * @param  int  $baselineMinutes  Minutes one run of the cache job may spend measuring (1 to 330)
+     * @param  int|null  $baselineProcesses  Workers of Pest's `--parallel` while the cache job measures; null leaves Pest's own choice (one per core)
+     * @param  int  $baselineShards  Jobs the cache run is split into (1 to 16); each measures a stable share of the files
+     * @param  int  $baselineCheckpointMinutes  Minutes between two pushes of the partial cache (1 to 120)
      */
     public function __construct(
         public string $scope = self::ALL,
@@ -119,6 +135,9 @@ final readonly class MutationSettings
         public ?string $baselineBranch = null,
         public int $baselineMaxAgeDays = self::DEFAULT_BASELINE_MAX_AGE_DAYS,
         public int $baselineMinutes = self::DEFAULT_BASELINE_MINUTES,
+        public ?int $baselineProcesses = null,
+        public int $baselineShards = self::DEFAULT_BASELINE_SHARDS,
+        public int $baselineCheckpointMinutes = self::DEFAULT_BASELINE_CHECKPOINT_MINUTES,
     ) {}
 
     /**
@@ -164,6 +183,9 @@ final readonly class MutationSettings
         $branch = null;
         $maxAge = self::DEFAULT_BASELINE_MAX_AGE_DAYS;
         $minutes = self::DEFAULT_BASELINE_MINUTES;
+        $processes = null;
+        $shards = self::DEFAULT_BASELINE_SHARDS;
+        $checkpoint = self::DEFAULT_BASELINE_CHECKPOINT_MINUTES;
 
         if ($baseline !== null) {
             if (! is_array($baseline) || ! is_string($baseline['branch'] ?? null) || preg_match('#^[A-Za-z0-9._/-]+$#', $baseline['branch']) !== 1 || str_starts_with($baseline['branch'], '-')) {
@@ -181,9 +203,25 @@ final readonly class MutationSettings
             if (! is_int($minutes) || $minutes < 1 || $minutes > 330) {
                 throw InvalidConfig::invalidMutationOption($path, 'baseline.minutes', $minutes, 'a whole number of minutes, from 1 to 330 (a GitHub job stops at 360)');
             }
+
+            $processes = $baseline['processes'] ?? null;
+            $shards = $baseline['shards'] ?? $shards;
+            $checkpoint = $baseline['checkpoint_minutes'] ?? $checkpoint;
+
+            if ($processes !== null && (! is_int($processes) || $processes < 1 || $processes > 64)) {
+                throw InvalidConfig::invalidMutationOption($path, 'baseline.processes', $processes, 'a whole number of workers, from 1 to 64');
+            }
+
+            if (! is_int($shards) || $shards < 1 || $shards > self::MAX_BASELINE_SHARDS) {
+                throw InvalidConfig::invalidMutationOption($path, 'baseline.shards', $shards, 'a whole number of jobs, from 1 to '.self::MAX_BASELINE_SHARDS);
+            }
+
+            if (! is_int($checkpoint) || $checkpoint < 1 || $checkpoint > 120) {
+                throw InvalidConfig::invalidMutationOption($path, 'baseline.checkpoint_minutes', $checkpoint, 'a whole number of minutes, from 1 to 120');
+            }
         }
 
-        return new self($scope, $min === null ? null : (float) $min, (float) $tolerance, $counts['min_mutants'], $counts['max_files'], $counts['max_minutes'], $branch, $maxAge, $minutes);
+        return new self($scope, $min === null ? null : (float) $min, (float) $tolerance, $counts['min_mutants'], $counts['max_files'], $counts['max_minutes'], $branch, $maxAge, $minutes, $processes, $shards, $checkpoint);
     }
 
     /**
@@ -197,7 +235,7 @@ final readonly class MutationSettings
      */
     public function withScope(string $scope): self
     {
-        return new self($scope, $scope === self::ALL ? $this->min : ($this->min ?? self::PULL_REQUEST_MINIMUM), $this->tolerance, $this->minMutants, $this->maxFiles, $this->maxMinutes, $this->baselineBranch, $this->baselineMaxAgeDays, $this->baselineMinutes);
+        return new self($scope, $scope === self::ALL ? $this->min : ($this->min ?? self::PULL_REQUEST_MINIMUM), $this->tolerance, $this->minMutants, $this->maxFiles, $this->maxMinutes, $this->baselineBranch, $this->baselineMaxAgeDays, $this->baselineMinutes, $this->baselineProcesses, $this->baselineShards, $this->baselineCheckpointMinutes);
     }
 
     /**
@@ -208,7 +246,7 @@ final readonly class MutationSettings
      */
     public function withLimits(?int $maxFiles, ?int $maxMinutes): self
     {
-        return new self($this->scope, $this->min, $this->tolerance, $this->minMutants, $maxFiles ?? $this->maxFiles, $maxMinutes ?? $this->maxMinutes, $this->baselineBranch, $this->baselineMaxAgeDays, $this->baselineMinutes);
+        return new self($this->scope, $this->min, $this->tolerance, $this->minMutants, $maxFiles ?? $this->maxFiles, $maxMinutes ?? $this->maxMinutes, $this->baselineBranch, $this->baselineMaxAgeDays, $this->baselineMinutes, $this->baselineProcesses, $this->baselineShards, $this->baselineCheckpointMinutes);
     }
 
     /**
@@ -273,6 +311,9 @@ final readonly class MutationSettings
                 'branch' => $this->baselineBranch,
                 'max_age_days' => $this->baselineMaxAgeDays === self::DEFAULT_BASELINE_MAX_AGE_DAYS ? null : $this->baselineMaxAgeDays,
                 'minutes' => $this->baselineMinutes === self::DEFAULT_BASELINE_MINUTES ? null : $this->baselineMinutes,
+                'processes' => $this->baselineProcesses,
+                'shards' => $this->baselineShards === self::DEFAULT_BASELINE_SHARDS ? null : $this->baselineShards,
+                'checkpoint_minutes' => $this->baselineCheckpointMinutes === self::DEFAULT_BASELINE_CHECKPOINT_MINUTES ? null : $this->baselineCheckpointMinutes,
             ], static fn (mixed $value): bool => $value !== null),
         ], static fn (mixed $value): bool => $value !== null);
     }

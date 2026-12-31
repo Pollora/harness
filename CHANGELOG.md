@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The mutation cache job no longer loses what it measured when its runner is stopped, and reads its settings from the branch it measures.** On the framework the nightly job was stopped by `The runner has received a shutdown signal` (exit 143) after 55 minutes to 4 h 25, and a manual run with a 120-minute budget after 1 h 24: nothing was written until the end of the run, so each stop cost the whole run, and the log did not say what had happened. Three causes, three changes:
+  - The `setup` job read `mutation.baseline.minutes` from the default branch (`MINUTES: 300` in the log of the night), while the budget had been set on `develop`. It now reads the settings from the `.harness.json` of the measured branch, falling back to the default branch's, then to the default.
+  - The cache is written after every file (a temporary file, then a rename) and pushed to `harness/mutation-baseline` every `mutation.baseline.checkpoint_minutes` (20) and at the end, merged into what the branch holds (`MutationBaseline::merge()`: no measure is lost, a cache of an older commit never replaces a newer one, a refused push is merged again and retried, never forced). A step `if: always()` pushes what a stopped run left behind (`pollora-qa mutation-baseline-publish`).
+  - The job prints a line per file, a summary every ten files, and every minute the memory, the disk, the size of Pest's temporary mutants and the heaviest processes; Pest's temporary mutants are emptied between two files.
+
+### Added
+
+- **`mutation.baseline.shards`, `processes` and `checkpoint_minutes`.** `shards` (1 to 16) splits the cache job into parallel jobs, each measuring the files whose path falls in its share; `processes` caps the workers of Pest's parallel run while the cache is measured; `checkpoint_minutes` sets how often the partial cache is pushed. `pollora-qa mutation-baseline` takes `--shard=N/M`, `--processes=N`, `--publish`, `--store=BRANCH` and `--checkpoint-minutes=N`; `pollora-qa mutation-baseline-publish` pushes a cache file left behind.
+
 ### Changed
 
 - **CONV-11 is `enforced` in the catalogue: the rule already blocked through PHPStan, Rector and the `type_coverage` floor of the ratchet, and the catalogue now says so.** Measured with `promote-report --root` over the `origin/main` extracts of the 61 checkouts of the ecosystem (2026-12-30): 49 repositories measured, every one with a `type_coverage` floor recorded and none below it; the other two (`ai`, `module-default`) have no declaration to count. The change is the catalogue status only: no gate is added and no repository that passes today fails, so no release is needed to land it. `promote-report` no longer lists CONV-11 (its type coverage probe is read through `withCatalogueStatus` in the tests). The catalogue counts 40 enforced, 3 observed (CONV-02, CONV-08, CONV-12) and 1 planned rule. CONV-12 stays observed: `meilifacets` has 11 PHPUnit test classes, the only finding over the fleet.

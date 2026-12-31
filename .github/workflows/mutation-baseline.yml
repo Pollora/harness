@@ -7,6 +7,16 @@
 # change only. A run has a time budget (mutation.baseline.minutes): a large repository fills the cache over several
 # runs, new and edited files first, then the oldest scores again.
 #
+# What the run reads from .harness.json it reads from the branch it measures (mutation.baseline.branch names it, read on
+# the default branch): a scheduled workflow starts from the default branch, which is often behind the branch pull
+# requests target, and a budget set on that branch would otherwise never apply. A key the measured branch does not have
+# falls back to the default branch's, then to its default.
+#
+# The cache is pushed as the run goes (mutation.baseline.checkpoint_minutes), merged into what the branch holds, so a
+# runner that stops costs a few minutes of work, and mutation.baseline.shards splits the run into parallel jobs, each
+# measuring a stable share of the files. While it measures, the job prints the memory, the disk and the heaviest
+# processes every minute: the log is the only thing that survives a runner stopped from outside.
+#
 # Call it from a scheduled workflow, in a job of its own: it is the only one that writes to the repository.
 #
 #   on:
@@ -60,35 +70,83 @@ jobs:
       minutes: ${{ steps.config.outputs.minutes }}
       timeout: ${{ steps.config.outputs.timeout }}
       redis: ${{ steps.config.outputs.redis }}
+      shards: ${{ steps.config.outputs.shards }}
+      matrix: ${{ steps.config.outputs.matrix }}
+      processes: ${{ steps.config.outputs.processes }}
+      checkpoint: ${{ steps.config.outputs.checkpoint }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - id: config
-        name: Read mutation.baseline
+      - name: Read mutation.baseline
+        id: config
+        env:
+          TOKEN: ${{ github.token }}
         run: |
+          set -uo pipefail
           branch=$(jq -r '.mutation.baseline.branch // ""' .harness.json)
           if [ -z "$branch" ]; then
             echo "::error file=.harness.json::No mutation.baseline.branch in .harness.json: name the branch pull requests target, for example \"mutation\": {\"scope\": \"changed-relative\", \"baseline\": {\"branch\": \"develop\"}}."
             exit 1
           fi
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
-          minutes=$(jq -r '.mutation.baseline.minutes // 300' .harness.json)
-          case "$minutes" in
-            ''|*[!0-9]*) echo "::error file=.harness.json::mutation.baseline.minutes is \"$minutes\": give a whole number of minutes."; exit 1 ;;
-          esac
+          # The settings come from the branch that is measured: this workflow starts from the default branch, which may
+          # not have what was set on the other yet. Without that branch or its file, the default branch's file is used.
+          measured='{}'
+          auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')")
+          if git "${auth[@]}" fetch --quiet --no-tags --depth=1 origin "+refs/heads/$branch:refs/harness/measured" 2> /dev/null; then
+            from_branch=$(git show "refs/harness/measured:.harness.json" 2> /dev/null || true)
+            if [ -n "$from_branch" ] && printf '%s' "$from_branch" | jq -e . > /dev/null 2>&1; then
+              measured=$from_branch
+            fi
+          fi
+          setting() {
+            jq -rn --argjson measured "$measured" --slurpfile fallback .harness.json --arg key "$1" --arg default "$2" \
+              '($measured.mutation.baseline[$key] // $fallback[0].mutation.baseline[$key] // $default) | tostring'
+          }
+          whole() {
+            case "$2" in
+              ''|*[!0-9]*) echo "::error file=.harness.json::mutation.baseline.$1 is \"$2\": give a whole number."; exit 1 ;;
+            esac
+            if [ "$2" -lt "$3" ] || [ "$2" -gt "$4" ]; then
+              echo "::error file=.harness.json::mutation.baseline.$1 is $2: give a number from $3 to $4."
+              exit 1
+            fi
+          }
+          minutes=$(setting minutes 300)
+          whole minutes "$minutes" 1 330
+          shards=$(setting shards 1)
+          whole shards "$shards" 1 16
+          checkpoint=$(setting checkpoint_minutes 20)
+          whole checkpoint_minutes "$checkpoint" 1 120
+          processes=$(setting processes "")
+          if [ -n "$processes" ]; then
+            whole processes "$processes" 1 64
+          fi
           echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -cn --argjson k "$shards" '[range(1; $k + 1)]')" >> "$GITHUB_OUTPUT"
+          echo "checkpoint=$checkpoint" >> "$GITHUB_OUTPUT"
+          echo "processes=$processes" >> "$GITHUB_OUTPUT"
           # The job's limit: the budget, plus the installation and the pass that may overrun it. Expressions have no
           # arithmetic, so it is computed here.
           echo "timeout=$((minutes + 30))" >> "$GITHUB_OUTPUT"
-          echo "redis=$(jq -r 'if ((.services // []) | index("redis")) != null then "true" else "false" end' .harness.json)" >> "$GITHUB_OUTPUT"
+          echo "redis=$(printf '%s' "$measured" | jq -r 'if ((.services // []) | index("redis")) != null then "true" else "false" end')" >> "$GITHUB_OUTPUT"
+          echo "Measuring $branch: $minutes min, $shards job(s), checkpoint every $checkpoint min, processes: ${processes:-one per core}."
 
   measure:
-    name: Mutation cache of ${{ needs.setup.outputs.branch }}
+    name: Mutation cache of ${{ needs.setup.outputs.branch }} (${{ matrix.shard }}/${{ needs.setup.outputs.shards }})
     needs: setup
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(needs.setup.outputs.timeout) }}
+    # A job of the run measuring does not stop the others, and a stopped one leaves what it pushed
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    # The jobs push their own share as they go, merged into the branch's cache. The token is given to the commands that
+    # push, and taken out of the environment before the tests of the repository run.
     permissions:
       contents: write
     steps:
@@ -144,50 +202,56 @@ jobs:
         env:
           FILES: ${{ inputs.files }}
           MINUTES: ${{ needs.setup.outputs.minutes }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ needs.setup.outputs.shards }}
+          PROCESSES: ${{ needs.setup.outputs.processes }}
+          CHECKPOINT: ${{ needs.setup.outputs.checkpoint }}
+          STORE: ${{ inputs.store-branch }}
+          HARNESS_PUBLISH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          args=(--output=.harness/mutation-baseline.json --minutes="$MINUTES")
+          args=(--output=.harness/mutation-baseline.json --minutes="$MINUTES" --shard="$SHARD/$SHARDS" --checkpoint-minutes="$CHECKPOINT" --publish --store="$STORE")
           if [ -f .harness/previous-mutation-baseline.json ]; then
             args+=(--previous=.harness/previous-mutation-baseline.json)
           fi
           if [ -n "$FILES" ]; then
             args+=(--files="$FILES")
           fi
+          if [ -n "$PROCESSES" ]; then
+            args+=(--processes="$PROCESSES")
+          fi
+          # Every minute: the time, the memory, the disk, the size of Pest's mutants, the heaviest processes. In the log, not
+          # in an artifact: the log is sent as the job runs, and is what is left of a runner that is stopped from outside.
+          echo "[monitor] $(nproc) cores, $(free -m | awk '/Mem:/ {print $2}') MB of memory"
+          (
+            while true; do
+              echo "[monitor] $(date -u +%H:%M:%S) memory: $(free -m | awk '/Mem:/ {printf "%d MB used, %d MB available", $3, $7}') | disk: $(df -h / | awk 'NR == 2 {printf "%s used of %s (%s)", $3, $2, $5}') | pest mutants: $(du -sh vendor/pestphp/pest-plugin-mutate/.temp 2> /dev/null | cut -f1)"
+              ps -eo pid,rss,etime,args --sort=-rss | head -6 | cut -c1-150 | sed 's/^/[monitor]   /'
+              sleep 60
+            done
+          ) &
+          monitor=$!
+          trap 'kill "$monitor" 2> /dev/null || true' EXIT
           vendor/bin/pollora-qa mutation-baseline "${args[@]}"
 
       - name: Keep the cache
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: harness-mutation-baseline
+          name: harness-mutation-baseline-${{ matrix.shard }}
           path: .harness/mutation-baseline.json
           if-no-files-found: ignore
 
-      # A commit made from the file alone, on top of the branch as fetched above, and pushed without force: the
-      # concurrency group keeps runs one at a time, so the branch has not moved since. A token's push starts no workflow.
-      - name: Publish the cache
+      # What a run that did not reach its end measured since its last push (the job's time limit, a step that failed):
+      # merged into the branch like any other push, which never replaces what the branch holds and is never forced.
+      - name: Publish what was measured
+        if: always()
         env:
-          TOKEN: ${{ github.token }}
+          HARNESS_PUBLISH_TOKEN: ${{ github.token }}
           STORE: ${{ inputs.store-branch }}
-          BRANCH: ${{ needs.setup.outputs.branch }}
         run: |
-          set -euo pipefail
-          auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')")
-          parent=$(git rev-parse --verify --quiet refs/harness/mutation-baseline || true)
-          blob=$(git hash-object -w .harness/mutation-baseline.json)
-          tree=$(printf '100644 blob %s\tmutation-baseline.json\n' "$blob" | git mktree)
-          if [ -n "$parent" ] && [ "$(git rev-parse "$parent^{tree}")" = "$tree" ]; then
-            echo "The cache did not change: nothing to push."
-            exit 0
+          set -uo pipefail
+          vendor/bin/pollora-qa mutation-baseline-publish --file=.harness/mutation-baseline.json --store="$STORE"
+          if [ -f .harness/mutation-baseline.json ]; then
+            jq -r '"Share of this job: \(.files | length) files listed: " + ([.files[] | .state] | group_by(.) | map("\(length) \(.[0])") | join(", "))' .harness/mutation-baseline.json | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
-          message="Mutation cache of $BRANCH at $(git rev-parse --short=12 HEAD)"
-          export GIT_AUTHOR_NAME="github-actions[bot]" GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
-          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-          if [ -n "$parent" ]; then
-            commit=$(git commit-tree "$tree" -p "$parent" -m "$message")
-          else
-            commit=$(git commit-tree "$tree" -m "$message")
-          fi
-          git "${auth[@]}" push --quiet origin "$commit:refs/heads/$STORE"
-          echo "Pushed $commit to $STORE: $message."
-          jq -r '"\(.files | length) files: " + ([.files[] | .state] | group_by(.) | map("\(length) \(.[0])") | join(", "))' .harness/mutation-baseline.json | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -135,21 +135,18 @@ case "${1:-}" in
     printf '{"format": 1, "commit": "%s", "updated_at": "%s", "files": {}}\n' "$(git rev-parse HEAD)" "$written" > .harness/mutation-baseline.json
     export TOKEN='' STORE=harness/mutation-baseline BRANCH=develop MAX_AGE_DAYS=7
 
-    # The scheduled job publishes the cache on a branch of its own, then finds nothing to push for the same file
-    run_step measure 'Publish the cache' "$repo" mutation-baseline.yml
-    expect_success 'Publishing the mutation cache' 'Pushed [0-9a-f]+ to harness/mutation-baseline: Mutation cache of develop'
-    git fetch -q origin "+refs/heads/$STORE:refs/harness/mutation-baseline"
-    run_step measure 'Publish the cache' "$repo" mutation-baseline.yml
-    expect_success 'Publishing an unchanged mutation cache' 'The cache did not change: nothing to push'
+    # The job pushes the cache through the harness's own command, as it does in the workflow
+    mkdir -p vendor/bin
+    printf '#!/bin/sh\nexec php "%s/bin/pollora-qa" "$@"\n' "$root" > vendor/bin/pollora-qa
+    chmod +x vendor/bin/pollora-qa
+    export HARNESS_PUBLISH_TOKEN=''
 
-    # The branch moved after this run fetched it (another writer): the push is refused, never forced
-    other=$(mktemp -d)
-    git clone -q -b "$STORE" "$origin" "$other"
-    (cd "$other" && echo '{}' > mutation-baseline.json && "${git[@]}" commit -q -am 'Another writer' && git push -q origin "$STORE")
-    printf '\n' >> .harness/mutation-baseline.json
-    run_step measure 'Publish the cache' "$repo" mutation-baseline.yml
-    expect_failure 'Publishing over a branch that moved' 'rejected|non-fast-forward|fetch first'
-    (cd "$other" && "${git[@]}" reset -q --hard HEAD~1 && git push -q --force origin "$STORE")
+    # The scheduled job publishes the cache on a branch of its own, then finds nothing to push for the same file
+    run_step measure 'Publish what was measured' "$repo" mutation-baseline.yml
+    expect_success 'Publishing the mutation cache' 'Pushed [0-9a-f]+ to harness/mutation-baseline: Mutation cache so far at'
+    git fetch -q origin "+refs/heads/$STORE:refs/harness/mutation-baseline"
+    run_step measure 'Publish what was measured' "$repo" mutation-baseline.yml
+    expect_success 'Publishing an unchanged mutation cache' 'The branch already holds this cache: nothing to push'
 
     # A pull request's checkout reads it from origin, and says it is stale
     pull=$(mktemp -d)
@@ -175,6 +172,24 @@ case "${1:-}" in
       echo "::error::The fetch step handed a cache to the gate though there is none"
       exit 1
     fi
+
+    # The branch moved while this run measured (another job pushed its share): nothing is forced and nothing is lost, the
+    # two caches are merged on top of what the branch holds
+    now=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+    commit=$(git rev-parse HEAD)
+    other=$(mktemp -d)
+    git clone -q -b "$STORE" "$origin" "$other"
+    printf '{"format": 1, "commit": "%s", "updated_at": "%s", "files": {"src/Mine.php": {"blob": "b1", "state": "pending"}, "src/Other.php": {"blob": "b2", "state": "measured", "score": 70, "killed": 7, "survived": 3, "measured_at": "%s"}}}\n' "$commit" "$now" "$now" > "$other/mutation-baseline.json"
+    (cd "$other" && "${git[@]}" commit -q -am 'Another job' && git push -q origin "$STORE")
+    other_tip=$(git -C "$other" rev-parse HEAD)
+    printf '{"format": 1, "commit": "%s", "updated_at": "%s", "files": {"src/Mine.php": {"blob": "b1", "state": "measured", "score": 80, "killed": 8, "survived": 2, "measured_at": "%s"}, "src/Other.php": {"blob": "b2", "state": "pending"}}}\n' "$commit" "$written" "$written" > .harness/mutation-baseline.json
+    run_step measure 'Publish what was measured' "$repo" mutation-baseline.yml
+    expect_success 'Publishing over a branch that moved' 'Pushed [0-9a-f]+ to harness/mutation-baseline'
+    git fetch -q origin "+refs/heads/$STORE:refs/harness/mutation-baseline"
+    git show "refs/harness/mutation-baseline:mutation-baseline.json" | jq -e '.files["src/Mine.php"].state == "measured" and .files["src/Other.php"].state == "measured"' > /dev/null \
+      || { echo "::error::Publishing over a branch that moved lost a measure"; exit 1; }
+    git merge-base --is-ancestor "$other_tip" refs/harness/mutation-baseline \
+      || { echo "::error::Publishing over a branch that moved did not build on what the branch held"; exit 1; }
     ;;
   *)
     echo "Usage: $0 qa-05|qa-05-limits|sec-08|mutation-cache" >&2
