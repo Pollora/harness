@@ -6,6 +6,8 @@ namespace Pollora\Harness\Check;
 
 use FilesystemIterator;
 use Pollora\Harness\Support\InterpreterFlags;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
 use SplFileInfo;
 
 /**
@@ -46,9 +48,10 @@ final class MutationRun
 
     /**
      * @param  list<string>  $paths  Source files (relative to $cwd) to mutate; empty mutates everything the tests cover
+     * @param  int|null  $processes  Workers of the parallel run (`--processes`); null leaves Pest's choice, one per core
      * @return array{score: float|null, summary: string, output: string, empty: bool, unwritable: bool, unloaded?: string, preloaded?: list<string>}
      */
-    public static function run(string $cwd, array $paths = []): array
+    public static function run(string $cwd, array $paths = [], ?int $processes = null): array
     {
         if (! self::temporaryDirectoryWritable($cwd)) {
             return ['score' => null, 'summary' => '', 'output' => '', 'empty' => false, 'unwritable' => true];
@@ -65,11 +68,11 @@ final class MutationRun
         $started = time();
         // Not in parallel when the tests fail with the variables of a worker, which would count mutants as caught
         $parallel = $unchanged['parallel'];
-        $result = self::execute($cwd, $parallel, $paths);
+        $result = self::execute($cwd, $parallel, $paths, $processes);
 
         if ($parallel && $result['score'] === null && ! $result['empty'] && ! $result['unwritable']) {
             $parallel = false;
-            $result = self::execute($cwd, $parallel, $paths);
+            $result = self::execute($cwd, $parallel, $paths, $processes);
         }
 
         // A directory that stopped being writable, or a mutant left empty (a full disk), while Pest was running
@@ -136,6 +139,31 @@ final class MutationRun
     }
 
     /**
+     * Empties the directory Pest writes its mutants in, between two files of a long run: those of a file are of no use
+     * to the next, and a run that measures hundreds of files would fill the disk with them. The directory stays, so the
+     * writability check of the next run still has one to probe; what it checks (files unreadable, or left empty since
+     * the run began) concerns the mutants of that run, none of which exists yet.
+     */
+    public static function clearTemporaryMutants(string $cwd): void
+    {
+        $directory = $cwd.'/vendor/pestphp/pest-plugin-mutate/.temp/mutations';
+
+        if (! is_dir($directory)) {
+            return;
+        }
+
+        $items = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
+
+        foreach ($items as $item) {
+            if (! $item instanceof SplFileInfo) {
+                continue;
+            }
+
+            $item->isDir() && ! $item->isLink() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+        }
+    }
+
+    /**
      * Whether Pest created no mutation at all: `Mutations: 0 tested`, or its "No mutations created" notice.
      *
      * The score it prints then (0.00 %) measures nothing.
@@ -197,7 +225,7 @@ final class MutationRun
      * @param  list<string>  $paths
      * @return array{score: float|null, summary: string, output: string, empty: bool, unwritable: bool}
      */
-    private static function execute(string $cwd, bool $parallel, array $paths): array
+    private static function execute(string $cwd, bool $parallel, array $paths, ?int $processes = null): array
     {
         $command = [
             PHP_BINARY,
@@ -211,7 +239,7 @@ final class MutationRun
             '--covered-only',
             '--no-cache',
             ...($paths === [] ? [] : ['--path='.implode(',', $paths)]),
-            ...($parallel ? ['--parallel'] : []),
+            ...($parallel ? ['--parallel', ...($processes === null ? [] : ['--processes='.$processes])] : []),
         ];
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $cwd);
 

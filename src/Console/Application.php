@@ -13,6 +13,7 @@ use Pollora\Harness\Console\Commands\DepsCommand;
 use Pollora\Harness\Console\Commands\HookCommand;
 use Pollora\Harness\Console\Commands\InitCommand;
 use Pollora\Harness\Console\Commands\MutationBaselineCommand;
+use Pollora\Harness\Console\Commands\MutationBaselinePublishCommand;
 use Pollora\Harness\Console\Commands\NpmAuditCommand;
 use Pollora\Harness\Console\Commands\PromoteReportCommand;
 use Pollora\Harness\Console\Commands\RatchetCommand;
@@ -145,6 +146,7 @@ final class Application
             new InitCommand,
             new CheckCommand,
             new MutationBaselineCommand,
+            new MutationBaselinePublishCommand,
             new RatchetCommand,
             new PromoteReportCommand,
             new DepsCommand,

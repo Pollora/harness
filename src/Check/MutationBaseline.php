@@ -53,11 +53,13 @@ final readonly class MutationBaseline
      * @param  string  $commit  The commit whose files were listed
      * @param  string  $updated  When the job last wrote the file (ISO 8601, UTC)
      * @param  array<string, array{blob: string, state: string, score?: float, killed?: int, survived?: int, why?: string, measured_at?: string, seconds?: int}>  $files  By path, relative to the repository
+     * @param  string|null  $started  When the run that listed these files began (ISO 8601, UTC): of two caches, the one whose run began last lists the files of the newest commit
      */
     public function __construct(
         public string $commit,
         public string $updated,
         public array $files,
+        public ?string $started = null,
     ) {}
 
     /**
@@ -108,7 +110,67 @@ final readonly class MutationBaseline
             ], static fn (mixed $value): bool => $value !== null);
         }
 
-        return new self($data['commit'], $data['updated_at'], $files);
+        return new self($data['commit'], $data['updated_at'], $files, is_string($data['started_at'] ?? null) ? $data['started_at'] : null);
+    }
+
+    /**
+     * Joins the caches several jobs, or several runs, wrote into one that loses no measure.
+     *
+     * The jobs of a sharded run each measure their own files and push as they go; a run that overlaps another (a manual
+     * run next to the nightly one) may have measured the same files. So a push never replaces the cache with its own: it
+     * is merged into what the branch holds, and the rule is the same whichever order the pushes arrive in.
+     *
+     * - The list of files and the commit are those of the cache whose run began last: its commit is the newest, and a
+     *   file added since is listed. A file the others list and it does not (deleted since) is dropped.
+     * - A file keeps the best entry any cache holds for the blob of that list: measured (or without mutant, or found
+     *   unmeasurable) beats `pending`, and between two the more recent `measured_at` wins. An entry for another blob
+     *   (the file was edited) is never used: a score belongs to the blob it measured.
+     * - The date of the file is the latest of all.
+     *
+     * Nothing here shrinks the cache: for any file and blob, the result holds an entry at least as measured as every
+     * input did.
+     *
+     * @param  list<self>  $caches  At least one
+     */
+    public static function merge(array $caches): self
+    {
+        $base = $caches[0];
+
+        foreach ($caches as $cache) {
+            if (strcmp($cache->started ?? $cache->updated, $base->started ?? $base->updated) > 0) {
+                $base = $cache;
+            }
+        }
+
+        $files = [];
+
+        foreach ($base->files as $file => $entry) {
+            $best = $entry;
+
+            foreach ($caches as $cache) {
+                $other = $cache->files[$file] ?? null;
+
+                if ($other === null || $other['blob'] !== $entry['blob']) {
+                    continue;
+                }
+
+                if (self::moreMeasured($other, $best)) {
+                    $best = $other;
+                }
+            }
+
+            $files[$file] = $best;
+        }
+
+        $updated = $base->updated;
+
+        foreach ($caches as $cache) {
+            if (strcmp($cache->updated, $updated) > 0) {
+                $updated = $cache->updated;
+            }
+        }
+
+        return new self($base->commit, $updated, $files, $base->started);
     }
 
     /**
@@ -194,6 +256,32 @@ final readonly class MutationBaseline
         $files = $this->files;
         ksort($files);
 
-        return json_encode(['format' => self::FORMAT, 'commit' => $this->commit, 'updated_at' => $this->updated, 'files' => $files], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n";
+        $header = ['format' => self::FORMAT, 'commit' => $this->commit, 'updated_at' => $this->updated];
+
+        if ($this->started !== null) {
+            $header['started_at'] = $this->started;
+        }
+
+        return json_encode([...$header, 'files' => $files], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n";
+    }
+
+    /**
+     * Whether an entry is better evidence than another for the same blob: a pending one is the worst, and between two
+     * measured ones the latest wins.
+     *
+     * @param  array{blob: string, state: string, measured_at?: string}  $entry
+     * @param  array{blob: string, state: string, measured_at?: string}  $than
+     */
+    private static function moreMeasured(array $entry, array $than): bool
+    {
+        if ($entry['state'] === self::PENDING) {
+            return false;
+        }
+
+        if ($than['state'] === self::PENDING) {
+            return true;
+        }
+
+        return strcmp($entry['measured_at'] ?? '', $than['measured_at'] ?? '') > 0;
     }
 }

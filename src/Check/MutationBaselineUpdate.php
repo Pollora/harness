@@ -37,6 +37,15 @@ final class MutationBaselineUpdate
     /** @var Closure(): DateTimeImmutable */
     private readonly Closure $now;
 
+    /** @var Closure(string): void */
+    private readonly Closure $log;
+
+    /** @var Closure(MutationBaseline): void */
+    private readonly Closure $checkpoint;
+
+    /** @var Closure(): void */
+    private readonly Closure $cleanup;
+
     /**
      * @param  string  $cwd  The repository, checked out at the commit to measure (the tip of the branch)
      * @param  MutationBaseline|null  $previous  The cache the last run wrote; its scores are kept for the files whose blob did not change
@@ -46,6 +55,10 @@ final class MutationBaselineUpdate
      * @param  (callable(string, list<string>): array{score: float|null, summary: string, output: string, empty: bool, unwritable: bool, unloaded?: string})|null  $runner  `MutationRun::run()` by default
      * @param  (callable(): float)|null  $clock  Seconds; `microtime(true)` by default
      * @param  (callable(): DateTimeImmutable)|null  $now  The date written in the file; now, in UTC, by default
+     * @param  array{int, int}|null  $shard  `[n, of]`: measure only the files whose share is the n-th of `of` (1-based); every file is still listed
+     * @param  (callable(string): void)|null  $log  Called with each progress line as it happens (nothing by default)
+     * @param  (callable(MutationBaseline): void)|null  $checkpoint  Called with the cache so far after each file: the caller decides when to write and push it
+     * @param  (callable(): void)|null  $cleanup  Called after each file: Pest's temporary mutants of a file are of no use to the next
      */
     public function __construct(
         private readonly string $cwd,
@@ -56,7 +69,14 @@ final class MutationBaselineUpdate
         ?callable $runner = null,
         ?callable $clock = null,
         ?callable $now = null,
+        private readonly ?array $shard = null,
+        ?callable $log = null,
+        ?callable $checkpoint = null,
+        ?callable $cleanup = null,
     ) {
+        $this->log = $log === null ? static function (string $line): void {} : Closure::fromCallable($log);
+        $this->checkpoint = $checkpoint === null ? static function (MutationBaseline $baseline): void {} : Closure::fromCallable($checkpoint);
+        $this->cleanup = $cleanup === null ? static function (): void {} : Closure::fromCallable($cleanup);
         $this->runner = $runner === null ? MutationRun::run(...) : Closure::fromCallable($runner);
         $this->clock = $clock === null ? static fn (): float => microtime(true) : Closure::fromCallable($clock);
         $this->now = $now === null ? static fn (): DateTimeImmutable => new DateTimeImmutable('now', new DateTimeZone('UTC')) : Closure::fromCallable($now);
@@ -106,9 +126,13 @@ final class MutationBaselineUpdate
         }
 
         $queue = $this->queue($entries);
+        $startedAt = ($this->now)()->format(DateTimeInterface::ATOM);
         $started = ($this->clock)();
         $seconds = [];
         $measured = 0;
+        $total = count($queue);
+
+        ($this->log)(sprintf('Queue: %d file(s) to measure%s, budget %d min.', $total, $this->shard === null ? '' : sprintf(' (share %d of %d)', $this->shard[0], $this->shard[1]), $this->minutes));
 
         foreach ($queue as $file) {
             $elapsed = ($this->clock)() - $started;
@@ -129,9 +153,19 @@ final class MutationBaselineUpdate
 
             $entries[$file] = $this->entry($entries[$file]['blob'], $measure, (int) round($took));
             $measured++;
+
+            // The files done so far stay on record whatever happens next, and the next file starts from a clean directory
+            ($this->cleanup)();
+            ($this->log)(self::progress($measured, $total, $file, $entries[$file], $took));
+            ($this->checkpoint)(new MutationBaseline($commit, ($this->now)()->format(DateTimeInterface::ATOM), $entries, $startedAt));
+
+            if ($measured % 10 === 0 && $measured < $total) {
+                $average = array_sum($seconds) / count($seconds);
+                ($this->log)(sprintf('  -- %d measured, %d left in this run, about %s at %d s a file.', $measured, $total - $measured, self::duration((int) round($average * ($total - $measured))), (int) round($average)));
+            }
         }
 
-        $baseline = new MutationBaseline($commit, ($this->now)()->format(DateTimeInterface::ATOM), $entries);
+        $baseline = new MutationBaseline($commit, ($this->now)()->format(DateTimeInterface::ATOM), $entries, $startedAt);
         $counts = $baseline->counts();
 
         return ['baseline' => $baseline, 'lines' => [
@@ -149,7 +183,7 @@ final class MutationBaselineUpdate
     private function queue(array $entries): array
     {
         if ($this->only !== null) {
-            return array_values(array_filter($this->only, static fn (string $file): bool => isset($entries[$file])));
+            return array_values(array_filter($this->only, fn (string $file): bool => isset($entries[$file]) && $this->inShare($file)));
         }
 
         $pending = [];
@@ -169,7 +203,37 @@ final class MutationBaselineUpdate
 
         asort($old);
 
-        return [...$pending, ...array_keys($old)];
+        return array_values(array_filter([...$pending, ...array_keys($old)], fn (string $file): bool => $this->inShare($file)));
+    }
+
+    /**
+     * Whether a file belongs to the share this run measures: a function of its path alone, so that every job of a
+     * sharded run takes the same files whatever the order of the queue, and the shares never overlap.
+     */
+    private function inShare(string $file): bool
+    {
+        return $this->shard === null || crc32($file) % $this->shard[1] === $this->shard[0] - 1;
+    }
+
+    /**
+     * One progress line: what was measured, how long it took, what it scored.
+     *
+     * @param  array{blob: string, state: string, score?: float, killed?: int, survived?: int, why?: string}  $entry
+     */
+    private static function progress(int $done, int $total, string $file, array $entry, float $took): string
+    {
+        $what = match ($entry['state']) {
+            MutationBaseline::MEASURED => sprintf('%s %% (%d killed, %d survived)', number_format($entry['score'] ?? 0.0, 2, '.', ''), $entry['killed'] ?? 0, $entry['survived'] ?? 0),
+            MutationBaseline::EMPTY => 'no mutant',
+            default => 'unmeasured: '.strtok($entry['why'] ?? 'no reason', "\n"),
+        };
+
+        return sprintf('[%d/%d] %s  %s  %d s', $done, $total, $file, $what, (int) round($took));
+    }
+
+    private static function duration(int $seconds): string
+    {
+        return sprintf('%d h %02d min', intdiv($seconds, 3600), intdiv($seconds % 3600, 60));
     }
 
     /**

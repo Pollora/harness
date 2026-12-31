@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use Pollora\Harness\Check\MutationBaseline;
+use Pollora\Harness\Check\MutationBaselinePublisher;
 use Pollora\Harness\Check\MutationBaselineUpdate;
+use Pollora\Harness\Check\MutationRun;
 use Pollora\Harness\Check\RelativeMutation;
 use Pollora\Harness\Check\StepResult;
 use Pollora\Harness\Config\HarnessConfig;
@@ -334,4 +336,388 @@ describe('the baseline settings', function (): void {
         'zero days' => [['branch' => 'develop', 'max_age_days' => 0], 'mutation.baseline.max_age_days is "0"'],
         'beyond a job' => [['branch' => 'develop', 'minutes' => 400], 'mutation.baseline.minutes is "400"'],
     ]);
+});
+
+/**
+ * A repository of six measurable files, each with a different score, and the cache of its tip written with a given runner.
+ */
+function sixFiles(): string
+{
+    $files = [];
+
+    foreach (['A', 'B', 'C', 'D', 'E', 'F'] as $index => $name) {
+        $files["src/{$name}.php"] = relMarker(5 + $index, 5 - $index);
+    }
+
+    return relRepository($files, ['README.md' => 'x']);
+}
+
+describe('a run that is stopped in the middle', function (): void {
+    it('has recorded every file it had measured, one at a time', function (): void {
+        $root = sixFiles();
+        $checkpoints = [];
+        $runs = 0;
+        $stopped = static function (string $cwd, array $paths) use (&$runs): array {
+            if (++$runs === 4) {
+                // The runner is stopped while the fourth file is being measured
+                throw new RuntimeException('The runner has received a shutdown signal');
+            }
+
+            return baselineRun($cwd, $paths);
+        };
+
+        expect(function () use ($root, $stopped, &$checkpoints): void {
+            (new MutationBaselineUpdate($root, null, 600, 7, runner: $stopped, checkpoint: static function (MutationBaseline $baseline) use (&$checkpoints): void {
+                $checkpoints[] = $baseline;
+            }))->run();
+        })->toThrow(RuntimeException::class);
+
+        // One checkpoint per file measured, the last holding the three files measured before the stop
+        expect($checkpoints)->toHaveCount(3);
+        $last = $checkpoints[2];
+        $states = array_map(static fn (array $entry): string => $entry['state'], $last->files);
+
+        expect(array_values($states))->toBe(['measured', 'measured', 'measured', 'pending', 'pending', 'pending'])
+            ->and($checkpoints[0]->counts()['measured'])->toBe(1)
+            ->and($last->started)->not->toBeNull();
+    });
+
+    it('resumes from the partial cache and measures what is left only', function (): void {
+        $root = sixFiles();
+        $partial = null;
+        $runs = 0;
+
+        try {
+            (new MutationBaselineUpdate($root, null, 600, 7, runner: static function (string $cwd, array $paths) use (&$runs): array {
+                if (++$runs === 3) {
+                    throw new RuntimeException('shutdown');
+                }
+
+                return baselineRun($cwd, $paths);
+            }, checkpoint: static function (MutationBaseline $baseline) use (&$partial): void {
+                $partial = $baseline;
+            }))->run();
+        } catch (RuntimeException) {
+        }
+
+        // The partial file goes through the file the job writes, as the next run reads it
+        $path = harnessTempDir().'/partial.json';
+        file_put_contents($path, $partial?->toJson());
+        $previous = MutationBaseline::read($path);
+        expect($previous)->toBeInstanceOf(MutationBaseline::class);
+
+        $measured = [];
+        $result = (new MutationBaselineUpdate($root, $previous, 600, 7, runner: static function (string $cwd, array $paths) use (&$measured): array {
+            $measured[] = $paths[0];
+
+            return baselineRun($cwd, $paths);
+        }))->run();
+
+        expect($measured)->toBe(['src/C.php', 'src/D.php', 'src/E.php', 'src/F.php'])
+            ->and($result['baseline']?->counts())->toBe(['measured' => 6, 'empty' => 0, 'unmeasured' => 0, 'pending' => 0])
+            ->and($result['baseline']?->files['src/A.php'])->toBe($previous->files['src/A.php']);
+    });
+
+    it('tells which file it has measured, what it scored and how long is left', function (): void {
+        $root = sixFiles();
+        $lines = [];
+        (new MutationBaselineUpdate($root, null, 600, 7, runner: baselineRun(...), log: static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        }))->run();
+
+        expect($lines[0])->toBe('Queue: 6 file(s) to measure, budget 600 min.')
+            ->and($lines[1])->toStartWith('[1/6] src/A.php  50.00 % (5 killed, 5 survived)  ')
+            ->and($lines[6])->toStartWith('[6/6] src/F.php  100.00 % (10 killed, 0 survived)')
+            ->and(implode("\n", $lines))->not->toContain('-- ');
+    });
+
+    it('sums up every ten files, with what is left', function (): void {
+        $files = [];
+
+        foreach (range(1, 12) as $number) {
+            $files[sprintf('src/F%02d.php', $number)] = relMarker(5, 5);
+        }
+
+        $root = relRepository($files, ['README.md' => 'x']);
+        $lines = [];
+        (new MutationBaselineUpdate($root, null, 600, 7, runner: baselineRun(...), log: static function (string $line) use (&$lines): void {
+            $lines[] = $line;
+        }))->run();
+
+        $recap = array_values(array_filter($lines, static fn (string $line): bool => str_starts_with($line, '  -- ')));
+
+        expect($recap)->toHaveCount(1)->and($recap[0])->toStartWith('  -- 10 measured, 2 left in this run, about 0 h 00 min at 0 s a file.');
+    });
+
+    it('clears what Pest wrote for a file before the next one starts', function (): void {
+        $root = sixFiles();
+        $directory = $root.'/vendor/pestphp/pest-plugin-mutate/.temp/mutations';
+        mkdir($directory.'/nested', 0o777, true);
+        file_put_contents($directory.'/abc.php', '<?php');
+        file_put_contents($directory.'/nested/def.php', '<?php');
+
+        MutationRun::clearTemporaryMutants($root);
+
+        expect(is_dir($directory))->toBeTrue()->and(glob($directory.'/*'))->toBe([])
+            ->and(MutationRun::temporaryDirectoryWritable($root))->toBeTrue();
+    });
+});
+
+describe('a run split into shares', function (): void {
+    it('gives each file to one share, the same one whatever the order of the queue', function (): void {
+        $root = sixFiles();
+        $seen = [];
+
+        foreach ([1, 2, 3] as $share) {
+            $measured = [];
+            $result = (new MutationBaselineUpdate($root, null, 600, 7, runner: static function (string $cwd, array $paths) use (&$measured): array {
+                $measured[] = $paths[0];
+
+                return baselineRun($cwd, $paths);
+            }, shard: [$share, 3]))->run();
+            $seen[$share] = $measured;
+
+            // Every file is listed by every share, measured or not
+            expect(array_keys($result['baseline']?->files ?? []))->toHaveCount(6);
+        }
+
+        $all = array_merge(...array_values($seen));
+        sort($all);
+
+        expect($all)->toBe(['src/A.php', 'src/B.php', 'src/C.php', 'src/D.php', 'src/E.php', 'src/F.php'])
+            ->and(array_unique($all))->toHaveCount(6)
+            ->and(crc32('src/A.php') % 3 + 1)->toBe(array_search('src/A.php', $seen[1], true) !== false ? 1 : (array_search('src/A.php', $seen[2], true) !== false ? 2 : 3));
+    });
+
+    it('also restricts the files named by hand to its share', function (): void {
+        $root = sixFiles();
+        $measured = [];
+        (new MutationBaselineUpdate($root, null, 600, 7, only: ['src/A.php', 'src/B.php', 'src/C.php', 'src/D.php'], runner: static function (string $cwd, array $paths) use (&$measured): array {
+            $measured[] = $paths[0];
+
+            return baselineRun($cwd, $paths);
+        }, shard: [1, 2]))->run();
+
+        expect($measured)->each->toBeIn(['src/A.php', 'src/B.php', 'src/C.php', 'src/D.php'])
+            ->and(count($measured))->toBeLessThan(4);
+    });
+});
+
+describe('merging the caches several jobs wrote', function (): void {
+    function entryOf(string $blob, string $state, ?string $at = null, ?float $score = null): array
+    {
+        return array_filter(['blob' => $blob, 'state' => $state, 'measured_at' => $at, 'score' => $score, 'killed' => $score === null ? null : 1, 'survived' => $score === null ? null : 1], static fn (mixed $value): bool => $value !== null);
+    }
+
+    it('keeps every measure either cache holds for the files of the list', function (): void {
+        $one = new MutationBaseline('c1', '2026-12-31T10:00:00+00:00', ['a' => entryOf('x', 'measured', '2026-12-31T10:00:00+00:00', 80.0), 'b' => entryOf('y', 'pending')], '2026-12-31T09:00:00+00:00');
+        $two = new MutationBaseline('c1', '2026-12-31T10:30:00+00:00', ['a' => entryOf('x', 'pending'), 'b' => entryOf('y', 'measured', '2026-12-31T10:30:00+00:00', 60.0)], '2026-12-31T09:00:00+00:00');
+
+        $merged = MutationBaseline::merge([$one, $two]);
+
+        expect($merged->files['a']['state'])->toBe('measured')->and($merged->files['a']['score'])->toBe(80.0)
+            ->and($merged->files['b']['state'])->toBe('measured')->and($merged->files['b']['score'])->toBe(60.0)
+            ->and($merged->updated)->toBe('2026-12-31T10:30:00+00:00');
+    });
+
+    it('takes the list of the run that began last, and never a score of another blob', function (): void {
+        $older = new MutationBaseline('old', '2026-12-31T12:00:00+00:00', ['a' => entryOf('x1', 'measured', '2026-12-31T12:00:00+00:00', 90.0), 'gone' => entryOf('g', 'measured', '2026-12-31T12:00:00+00:00', 70.0)], '2026-12-31T08:00:00+00:00');
+        $newer = new MutationBaseline('new', '2026-12-31T10:00:00+00:00', ['a' => entryOf('x2', 'pending'), 'added' => entryOf('n', 'pending')], '2026-12-31T09:00:00+00:00');
+
+        $merged = MutationBaseline::merge([$older, $newer]);
+
+        // `a` was edited between the two commits: the older run's score belongs to the old blob, not to this one
+        expect($merged->commit)->toBe('new')
+            ->and(array_keys($merged->files))->toBe(['a', 'added'])
+            ->and($merged->files['a'])->toBe(entryOf('x2', 'pending'));
+    });
+
+    it('prefers the more recent of two measures of the same blob, and does not depend on the order', function (): void {
+        $first = new MutationBaseline('c', '2026-12-31T10:00:00+00:00', ['a' => entryOf('x', 'measured', '2026-12-30T10:00:00+00:00', 50.0)], '2026-12-31T09:00:00+00:00');
+        $second = new MutationBaseline('c', '2026-12-31T11:00:00+00:00', ['a' => entryOf('x', 'measured', '2026-12-31T10:30:00+00:00', 55.0)], '2026-12-31T09:00:00+00:00');
+
+        expect(MutationBaseline::merge([$first, $second])->files)->toBe(MutationBaseline::merge([$second, $first])->files)
+            ->and(MutationBaseline::merge([$first, $second])->files['a']['score'])->toBe(55.0);
+    });
+});
+
+describe('pushing the cache to its branch', function (): void {
+    /**
+     * A repository wired to a bare remote, as the checkout of a job is.
+     *
+     * @return array{string, string} The checkout and the bare remote
+     */
+    function publishingRepository(): array
+    {
+        $root = relRepository(['src/A.php' => relMarker(8, 2)], ['README.md' => 'x']);
+        $remote = harnessTempDir().'/remote.git';
+        relGit($root, ['init', '-q', '--bare', '-b', 'main', $remote]);
+        relGit($root, ['remote', 'add', 'origin', 'file://'.$remote]);
+
+        return [$root, $remote];
+    }
+
+    function cacheWith(string $commit, string $at, array $files): MutationBaseline
+    {
+        return new MutationBaseline($commit, $at, $files, $at);
+    }
+
+    it('creates the branch on the first push and holds the file there', function (): void {
+        [$root, $remote] = publishingRepository();
+        $cache = cacheWith('c1', '2026-12-31T10:00:00+00:00', ['src/A.php' => entryOf('x', 'measured', '2026-12-31T10:00:00+00:00', 80.0)]);
+
+        $result = (new MutationBaselinePublisher($root, wait: static function (int $seconds): void {}))->publish($cache, 'first');
+
+        expect($result['pushed'])->toBeTrue();
+        $stored = json_decode(relGit($remote, ['show', 'harness/mutation-baseline:mutation-baseline.json']), true);
+        expect($stored['files']['src/A.php']['score'])->toEqual(80)->and($stored['commit'])->toBe('c1');
+    });
+
+    it('merges into what the branch holds instead of replacing it, in any order', function (): void {
+        [$root, $remote] = publishingRepository();
+        $publisher = new MutationBaselinePublisher($root, wait: static function (int $seconds): void {});
+        $one = cacheWith('c1', '2026-12-31T10:00:00+00:00', ['a' => entryOf('x', 'measured', '2026-12-31T10:00:00+00:00', 80.0), 'b' => entryOf('y', 'pending')]);
+        $two = cacheWith('c1', '2026-12-31T10:05:00+00:00', ['a' => entryOf('x', 'pending'), 'b' => entryOf('y', 'measured', '2026-12-31T10:05:00+00:00', 60.0)]);
+
+        expect($publisher->publish($one, 'one')['pushed'])->toBeTrue()
+            ->and($publisher->publish($two, 'two')['pushed'])->toBeTrue();
+
+        $stored = json_decode(relGit($remote, ['show', 'harness/mutation-baseline:mutation-baseline.json']), true);
+        expect($stored['files']['a']['score'])->toEqual(80)->and($stored['files']['b']['score'])->toEqual(60)
+            ->and(relGit($remote, ['rev-list', '--count', 'harness/mutation-baseline']))->toBe('2');
+    });
+
+    it('does not replace a cache written for a newer commit with a stale one', function (): void {
+        [$root, $remote] = publishingRepository();
+        $publisher = new MutationBaselinePublisher($root, wait: static function (int $seconds): void {});
+        $newer = new MutationBaseline('new', '2026-12-31T12:00:00+00:00', ['a' => entryOf('x2', 'pending'), 'added' => entryOf('n', 'pending')], '2026-12-31T11:00:00+00:00');
+        $stale = new MutationBaseline('old', '2026-12-31T13:00:00+00:00', ['a' => entryOf('x1', 'measured', '2026-12-31T13:00:00+00:00', 90.0)], '2026-12-31T08:00:00+00:00');
+
+        $publisher->publish($newer, 'newer');
+        $publisher->publish($stale, 'stale');
+
+        $stored = json_decode(relGit($remote, ['show', 'harness/mutation-baseline:mutation-baseline.json']), true);
+        expect($stored['commit'])->toBe('new')->and(array_keys($stored['files']))->toBe(['a', 'added'])
+            ->and($stored['files']['a']['state'])->toBe('pending');
+    });
+
+    it('writes nothing when the branch already holds the cache', function (): void {
+        [$root, $remote] = publishingRepository();
+        $publisher = new MutationBaselinePublisher($root, wait: static function (int $seconds): void {});
+        $cache = cacheWith('c1', '2026-12-31T10:00:00+00:00', ['a' => entryOf('x', 'pending')]);
+
+        $publisher->publish($cache, 'once');
+        $again = $publisher->publish($cache, 'twice');
+
+        expect($again['pushed'])->toBeFalse()->and($again['message'])->toContain('nothing to push')
+            ->and(relGit($remote, ['rev-list', '--count', 'harness/mutation-baseline']))->toBe('1');
+    });
+
+    it('retries a push the remote refused because the branch had moved, and says so when it gives up', function (): void {
+        [$root, $remote] = publishingRepository();
+        $counter = $remote.'/refused-once';
+        file_put_contents($remote.'/hooks/pre-receive', "#!/bin/sh\nif [ ! -f '{$counter}' ]; then touch '{$counter}'; echo moved >&2; exit 1; fi\n");
+        chmod($remote.'/hooks/pre-receive', 0o755);
+        $waits = [];
+        $cache = cacheWith('c1', '2026-12-31T10:00:00+00:00', ['a' => entryOf('x', 'pending')]);
+
+        $result = (new MutationBaselinePublisher($root, wait: static function (int $seconds) use (&$waits): void {
+            $waits[] = $seconds;
+        }))->publish($cache, 'retry');
+
+        expect($result['pushed'])->toBeTrue()->and($waits)->toBe([2]);
+
+        // A remote that always refuses: every attempt is made, then the failure is reported as one
+        file_put_contents($remote.'/hooks/pre-receive', "#!/bin/sh\necho no >&2\nexit 1\n");
+        $refused = (new MutationBaselinePublisher($root, attempts: 3, wait: static function (int $seconds): void {}))->publish(cacheWith('c2', '2026-12-31T11:00:00+00:00', ['b' => entryOf('y', 'pending')]), 'refused');
+
+        expect($refused['pushed'])->toBeFalse()->and($refused['message'])->toStartWith('Could not push the cache')->toContain('after 3 attempts');
+    });
+});
+
+describe('the settings of a long or split run', function (): void {
+    it('reads shards, processes and the checkpoint interval, and writes back only what differs', function (): void {
+        $custom = ['scope' => 'changed-relative', 'baseline' => ['branch' => 'develop', 'processes' => 2, 'shards' => 6, 'checkpoint_minutes' => 10]];
+        $settings = MutationSettings::fromArray($custom, 'x.json');
+
+        expect([$settings->baselineProcesses, $settings->baselineShards, $settings->baselineCheckpointMinutes])->toBe([2, 6, 10])
+            ->and($settings->toArray())->toBe($custom)
+            ->and($settings->withScope('changed-relative')->baselineShards)->toBe(6)
+            ->and(MutationSettings::fromArray(['scope' => 'changed-relative', 'baseline' => ['branch' => 'develop']], 'x.json')->toArray()['baseline'])->toBe(['branch' => 'develop']);
+    });
+
+    it('refuses what a job cannot do', function (array $option, string $message): void {
+        expect(fn () => MutationSettings::fromArray(['scope' => 'changed-relative', 'baseline' => ['branch' => 'develop', ...$option]], 'x.json'))->toThrow(InvalidConfig::class, $message);
+    })->with([
+        'no shard' => [['shards' => 0], 'mutation.baseline.shards is "0"'],
+        'too many shards' => [['shards' => 17], 'mutation.baseline.shards is "17"'],
+        'zero workers' => [['processes' => 0], 'mutation.baseline.processes is "0"'],
+        'no checkpoint' => [['checkpoint_minutes' => 0], 'mutation.baseline.checkpoint_minutes is "0"'],
+    ]);
+});
+
+describe('the job reading its settings', function (): void {
+    it('applies a value set only on the branch it measures', function (): void {
+        if (shell_exec('command -v jq') === null) {
+            $this->markTestSkipped('jq is not installed');
+        }
+
+        // A default branch that has no budget yet, and a branch that has one: the scheduled run starts from the first
+        $origin = harnessTempDir();
+        relGit($origin, ['init', '-q', '-b', 'main']);
+        file_put_contents($origin.'/.harness.json', json_encode(['mutation' => ['baseline' => ['branch' => 'develop']]], JSON_THROW_ON_ERROR));
+        relGit($origin, ['add', '-A']);
+        relGit($origin, ['commit', '-q', '-m', 'main']);
+        relGit($origin, ['checkout', '-q', '-b', 'develop']);
+        file_put_contents($origin.'/.harness.json', json_encode(['services' => ['redis'], 'mutation' => ['baseline' => ['branch' => 'develop', 'minutes' => 120, 'shards' => 4, 'processes' => 2]]], JSON_THROW_ON_ERROR));
+        relGit($origin, ['commit', '-q', '-am', 'develop']);
+        relGit($origin, ['checkout', '-q', 'main']);
+
+        $work = harnessTempDir();
+        relGit($work, ['clone', '-q', $origin, '.']);
+        $script = (string) shell_exec('php '.escapeshellarg(dirname(__DIR__).'/ci/workflow-step.php').' '.escapeshellarg(dirname(__DIR__, 2).'/.github/workflows/mutation-baseline.yml').' setup '.escapeshellarg('Read mutation.baseline'));
+        file_put_contents($work.'/step.sh', $script);
+        $output = $work.'/github-output';
+        $process = proc_open(['bash', $work.'/step.sh'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $work, [...getenv(), 'GITHUB_OUTPUT' => $output, 'TOKEN' => 'unused']);
+        $log = stream_get_contents($pipes[1]).stream_get_contents($pipes[2]);
+        $code = proc_close($process);
+
+        expect($code)->toBe(0, $log);
+        $values = [];
+
+        foreach (explode("\n", trim((string) file_get_contents($output))) as $line) {
+            [$key, $value] = explode('=', $line, 2);
+            $values[$key] = $value;
+        }
+
+        // 300 would be the answer if the job read the default branch's file, as it did
+        expect($values)->toMatchArray(['branch' => 'develop', 'minutes' => '120', 'timeout' => '150', 'shards' => '4', 'matrix' => '[1,2,3,4]', 'processes' => '2', 'checkpoint' => '20', 'redis' => 'true']);
+    });
+
+    it('keeps the default branch\'s values for what the measured branch does not set', function (): void {
+        if (shell_exec('command -v jq') === null) {
+            $this->markTestSkipped('jq is not installed');
+        }
+
+        $origin = harnessTempDir();
+        relGit($origin, ['init', '-q', '-b', 'main']);
+        file_put_contents($origin.'/.harness.json', json_encode(['mutation' => ['baseline' => ['branch' => 'develop', 'minutes' => 90]]], JSON_THROW_ON_ERROR));
+        relGit($origin, ['add', '-A']);
+        relGit($origin, ['commit', '-q', '-m', 'main']);
+        relGit($origin, ['checkout', '-q', '-b', 'develop']);
+        file_put_contents($origin.'/.harness.json', json_encode(['mutation' => ['baseline' => ['branch' => 'develop', 'shards' => 3]]], JSON_THROW_ON_ERROR));
+        relGit($origin, ['commit', '-q', '-am', 'develop']);
+        relGit($origin, ['checkout', '-q', 'main']);
+
+        $work = harnessTempDir();
+        relGit($work, ['clone', '-q', $origin, '.']);
+        $script = (string) shell_exec('php '.escapeshellarg(dirname(__DIR__).'/ci/workflow-step.php').' '.escapeshellarg(dirname(__DIR__, 2).'/.github/workflows/mutation-baseline.yml').' setup '.escapeshellarg('Read mutation.baseline'));
+        file_put_contents($work.'/step.sh', $script);
+        $process = proc_open(['bash', $work.'/step.sh'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $work, [...getenv(), 'GITHUB_OUTPUT' => $work.'/out', 'TOKEN' => 'unused']);
+        stream_get_contents($pipes[1]);
+        stream_get_contents($pipes[2]);
+        proc_close($process);
+
+        expect((string) file_get_contents($work.'/out'))->toContain("minutes=90\n")->toContain("shards=3\n")->toContain("processes=\n");
+    });
 });
