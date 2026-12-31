@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.61] - 2026-12-31
+
 ### Fixed
 
 - **The mutation cache job no longer loses what it measured when its runner is stopped, and reads its settings from the branch it measures.** On the framework the nightly job was stopped by `The runner has received a shutdown signal` (exit 143) after 55 minutes to 4 h 25, and a manual run with a 120-minute budget after 1 h 24: nothing was written until the end of the run, so each stop cost the whole run, and the log did not say what had happened. Three causes, three changes:
