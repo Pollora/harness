@@ -1,0 +1,2 @@
+# The harness thresholds and baselines change only through a human (rule QA-02).
+/.harness.json @ogorzalka
